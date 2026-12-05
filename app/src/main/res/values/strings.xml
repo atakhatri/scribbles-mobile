@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Scribbles</string>
+    <string name="tagline">Draw fast. Guess faster.</string>
+    <string name="cd_app_logo">Scribbles game logo</string>
+    <string name="cd_avatar_preview">Player custom avatar</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_chat_history">Open full chat history</string>
+    <string name="cd_scoreboard">Open players scoreboard</string>
+    <string name="cd_sound_toggle">Toggle sound effects and music</string>
+    <string name="cd_theme_toggle">Toggle dark and light theme</string>
+    <string name="cd_server_settings">Configure WebSocket server</string>
+    <string name="cd_eraser">Eraser tool</string>
+    <string name="cd_undo">Undo last stroke</string>
+    <string name="cd_clear_canvas">Clear drawing canvas</string>
+    <string name="cd_copy_code">Copy room code</string>
+    <string name="cd_share_invite">Share invite link</string>
+    <string name="cd_leave_room">Leave game room</string>
+    <string name="cd_edit_profile">Edit nickname and avatar</string>
+    <string name="cd_randomize_avatar">Randomize avatar</string>
+</resources>

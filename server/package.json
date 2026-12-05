@@ -1,0 +1,15 @@
+{
+  "name": "scribbles-ws-server",
+  "version": "1.0.0",
+  "description": "Real-time WebSocket game server for Scribbles multiplayer draw-and-guess Android app",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

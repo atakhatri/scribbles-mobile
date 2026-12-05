@@ -1,0 +1,6 @@
+{
+  "name": "Scribbles",
+  "description": "Real-time multiplayer draw-and-guess party game for friends with custom avatars, lobbies, live WebSocket canvas sync, and chat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
