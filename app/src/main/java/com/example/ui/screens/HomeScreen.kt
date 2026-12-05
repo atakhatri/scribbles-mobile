@@ -45,10 +45,12 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -64,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -76,7 +79,10 @@ import com.example.R
 import com.example.model.AvatarConfig
 import com.example.model.ConnectionStatus
 import com.example.model.RoomSummary
+import com.example.update.ApkDownloadState
 import com.example.update.UpdateCheckResult
+import java.util.Locale
+import kotlin.math.roundToInt
 import com.example.ui.components.ArcadeButton
 import com.example.ui.components.AvatarBuilderDialog
 import com.example.ui.components.AvatarGraphic
@@ -106,6 +112,8 @@ fun HomeScreen(
     onToggleMute: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: (UpdateCheckResult.UpdateAvailable) -> Unit,
+    onInstallDownloadedApk: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
     onDismissError: () -> Unit,
 ) {
@@ -310,8 +318,10 @@ fun HomeScreen(
     if (state.updateCheckResult !is UpdateCheckResult.Idle) {
         UpdateStatusDialog(
             result = state.updateCheckResult,
-            downloadNotice = state.updateDownloadNotice,
+            downloadState = state.apkDownloadState,
             onDownload = onDownloadUpdate,
+            onInstallApk = onInstallDownloadedApk,
+            onCancelDownload = onCancelUpdateDownload,
             onDismiss = onDismissUpdateDialog,
         )
     }
@@ -510,31 +520,123 @@ private fun SettingsSidebarSheet(
 @Composable
 private fun UpdateStatusDialog(
     result: UpdateCheckResult,
-    downloadNotice: String?,
+    downloadState: ApkDownloadState,
     onDownload: (UpdateCheckResult.UpdateAvailable) -> Unit,
+    onInstallApk: () -> Unit,
+    onCancelDownload: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = {
+            if (downloadState !is ApkDownloadState.Downloading) onDismiss()
+        }
+    ) {
         GameCard(contentPadding = PaddingValues(20.dp)) {
-            when (result) {
-                UpdateCheckResult.Idle -> Unit
-                UpdateCheckResult.Checking -> {
-                    Column(
+            when (downloadState) {
+                is ApkDownloadState.Downloading -> {
+                    Text(
+                        text = "Downloading Update...",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = SplashOrange,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(color = SplashOrange)
-                        Text(
-                            text = "Checking for updates...",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Scribbles v${downloadState.versionName}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(16.dp))
+
+                    val rawProgress = downloadState.progress
+                    if (rawProgress != null) {
+                        val animProgress by animateFloatAsState(
+                            targetValue = rawProgress.coerceIn(0f, 1f),
+                            label = "apk_download_progress",
+                        )
+                        LinearProgressIndicator(
+                            progress = { animProgress },
+                            color = MintWin,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(12.dp)
+                                .clip(RoundedCornerShape(50))
+                                .testTag("update_progress_bar"),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = MintWin,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(12.dp)
+                                .clip(RoundedCornerShape(50))
+                                .testTag("update_progress_bar"),
                         )
                     }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val downloadedMb = String.format(
+                        Locale.US,
+                        "%.1f MB",
+                        downloadState.downloadedBytes / (1024f * 1024f),
+                    )
+                    val totalMbText = if (downloadState.totalBytes > 0) {
+                        val totalMb = String.format(
+                            Locale.US,
+                            "%.1f MB",
+                            downloadState.totalBytes / (1024f * 1024f),
+                        )
+                        "$downloadedMb / $totalMb"
+                    } else {
+                        "$downloadedMb downloaded"
+                    }
+                    val pctText = rawProgress?.let { "${(it * 100f).roundToInt().coerceIn(0, 100)}%" } ?: "..."
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = pctText,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = MintWin,
+                        )
+                        Text(
+                            text = totalMbText,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    ArcadeButton(
+                        onClick = onCancelDownload,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cancel_download_button"),
+                    ) {
+                        Text("CANCEL DOWNLOAD", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
-                is UpdateCheckResult.UpToDate -> {
+                is ApkDownloadState.ReadyToInstall -> {
                     Text(
-                        text = "You're Up to Date!",
+                        text = "Download Complete!",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MintWin,
                         textAlign = TextAlign.Center,
@@ -542,47 +644,16 @@ private fun UpdateStatusDialog(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Scribbles v${result.currentVersionName} is already the latest version.",
+                        text = if (downloadState.needsUnknownSourcesPermission) {
+                            "Scribbles v${downloadState.versionName} is downloaded! Allow app installs for Scribbles once, then the update popup will open."
+                        } else {
+                            "Scribbles v${downloadState.versionName} is ready to install right now."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(16.dp))
-                    ArcadeButton(
-                        onClick = onDismiss,
-                        containerColor = SplashOrange,
-                        contentColor = InkOutline,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("AWESOME", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                is UpdateCheckResult.UpdateAvailable -> {
-                    Text(
-                        text = "Update Available: v${result.versionName}",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = SplashOrange,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = result.releaseNotes,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (downloadNotice != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = downloadNotice,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MintWin,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
                     Spacer(Modifier.height(16.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -597,23 +668,27 @@ private fun UpdateStatusDialog(
                             Text("LATER", style = MaterialTheme.typography.labelLarge)
                         }
                         ArcadeButton(
-                            onClick = { onDownload(result) },
+                            onClick = onInstallApk,
                             containerColor = MintWin,
                             contentColor = Color.White,
                             modifier = Modifier
-                                .weight(1.3f)
-                                .testTag("download_update_button"),
+                                .weight(1.4f)
+                                .testTag("install_update_button"),
                         ) {
                             Text(
-                                text = if (result.isDirectApk) "DOWNLOAD APK" else "OPEN RELEASE",
+                                text = if (downloadState.needsUnknownSourcesPermission) {
+                                    "ALLOW & INSTALL"
+                                } else {
+                                    "INSTALL UPDATE"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                             )
                         }
                     }
                 }
-                is UpdateCheckResult.Error -> {
+                is ApkDownloadState.Failed -> {
                     Text(
-                        text = "Update Check",
+                        text = "Download Failed",
                         style = MaterialTheme.typography.headlineMedium,
                         color = PopCoral,
                         textAlign = TextAlign.Center,
@@ -621,20 +696,149 @@ private fun UpdateStatusDialog(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = result.message,
+                        text = downloadState.message,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(16.dp))
-                    ArcadeButton(
-                        onClick = onDismiss,
-                        containerColor = SplashOrange,
-                        contentColor = InkOutline,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("CLOSE", style = MaterialTheme.typography.labelLarge)
+                        ArcadeButton(
+                            onClick = onDismiss,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("CLOSE", style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (result is UpdateCheckResult.UpdateAvailable) {
+                            ArcadeButton(
+                                onClick = { onDownload(result) },
+                                containerColor = SplashOrange,
+                                contentColor = InkOutline,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("RETRY", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+                ApkDownloadState.Idle -> {
+                    when (result) {
+                        UpdateCheckResult.Idle -> Unit
+                        UpdateCheckResult.Checking -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(color = SplashOrange)
+                                Text(
+                                    text = "Checking for updates...",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        is UpdateCheckResult.UpToDate -> {
+                            Text(
+                                text = "You're Up to Date!",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MintWin,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Scribbles v${result.currentVersionName} is already the latest version.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            ArcadeButton(
+                                onClick = onDismiss,
+                                containerColor = SplashOrange,
+                                contentColor = InkOutline,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("AWESOME", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        is UpdateCheckResult.UpdateAvailable -> {
+                            Text(
+                                text = "Update Available: v${result.versionName}",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = SplashOrange,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = result.releaseNotes,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                ArcadeButton(
+                                    onClick = onDismiss,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("LATER", style = MaterialTheme.typography.labelLarge)
+                                }
+                                ArcadeButton(
+                                    onClick = { onDownload(result) },
+                                    containerColor = MintWin,
+                                    contentColor = Color.White,
+                                    modifier = Modifier
+                                        .weight(1.3f)
+                                        .testTag("download_update_button"),
+                                ) {
+                                    Text(
+                                        text = if (result.isDirectApk) "DOWNLOAD" else "OPEN RELEASE",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        }
+                        is UpdateCheckResult.Error -> {
+                            Text(
+                                text = "Update Check",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = PopCoral,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = result.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            ArcadeButton(
+                                onClick = onDismiss,
+                                containerColor = SplashOrange,
+                                contentColor = InkOutline,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("CLOSE", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
                     }
                 }
             }

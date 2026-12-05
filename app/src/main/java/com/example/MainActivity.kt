@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
                             onToggleMute = viewModel::toggleMuted,
                             onCheckForUpdates = viewModel::checkForUpdates,
                             onDownloadUpdate = viewModel::downloadUpdate,
+                            onInstallDownloadedApk = viewModel::installDownloadedApk,
+                            onCancelUpdateDownload = viewModel::cancelUpdateDownload,
                             onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                             onDismissError = viewModel::dismissError,
                         )
