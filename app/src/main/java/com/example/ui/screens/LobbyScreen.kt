@@ -62,8 +62,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.model.AvatarConfig
 import com.example.model.ChatMessageKind
@@ -80,6 +82,7 @@ import com.example.ui.theme.InkOutline
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalScribblesColors
 import com.example.ui.theme.MintWin
+import com.example.ui.theme.PopCoral
 import com.example.ui.theme.PopTeal
 import com.example.ui.theme.SplashOrange
 import com.example.ui.theme.scribblesTextFieldColors
@@ -94,14 +97,15 @@ fun LobbyScreen(
     onStartGame: () -> Unit,
     onLeaveRoom: () -> Unit,
 ) {
-    BackHandler { onLeaveRoom() }
-
     val context = LocalContext.current
     val extra = LocalScribblesColors.current
     var showProfilePopup by remember { mutableStateOf(false) }
+    var showExitConfirm by remember { mutableStateOf(false) }
     var chatDraft by remember { mutableStateOf("") }
     var copiedBanner by remember { mutableStateOf(false) }
     val chatListState = rememberLazyListState()
+
+    BackHandler { showExitConfirm = true }
 
     LaunchedEffect(state.chatMessages.size) {
         if (state.chatMessages.isNotEmpty()) {
@@ -136,7 +140,7 @@ fun LobbyScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         IconButton(
-                            onClick = onLeaveRoom,
+                            onClick = { showExitConfirm = true },
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("leave_lobby_button"),
@@ -572,5 +576,61 @@ fun LobbyScreen(
                 showProfilePopup = false
             },
         )
+    }
+
+    if (showExitConfirm) {
+        Dialog(onDismissRequest = { showExitConfirm = false }) {
+            GameCard(contentPadding = PaddingValues(20.dp)) {
+                Text(
+                    text = "Leave Room?",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                val adminNote = if (state.isYouAdmin && state.players.size > 1) {
+                    " Another player will become the host."
+                } else {
+                    ""
+                }
+                Text(
+                    text = "Are you sure you want to leave ${state.roomName.ifBlank { "this room" }}?$adminNote",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ArcadeButton(
+                        onClick = { showExitConfirm = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cancel_leave_button"),
+                    ) {
+                        Text("STAY", style = MaterialTheme.typography.labelLarge)
+                    }
+                    ArcadeButton(
+                        onClick = {
+                            showExitConfirm = false
+                            onLeaveRoom()
+                        },
+                        containerColor = PopCoral,
+                        contentColor = Color.White,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("confirm_leave_button"),
+                    ) {
+                        Text("LEAVE", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
     }
 }

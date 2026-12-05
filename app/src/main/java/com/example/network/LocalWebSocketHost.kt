@@ -475,11 +475,11 @@ class LocalWebSocketHost {
             }
             "choose_word" -> {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
-                val word = json.optString("word").trim()
+                val word = json.optString("word").replace(Regex("\\s+"), " ").trim().take(22)
                 synchronized(room.lock) {
                     if (room.turnState.phase == GamePhase.CHOOSING_WORD &&
                         room.turnState.drawerId == conn.playerId &&
-                        word.isNotEmpty()
+                        word.length >= 2
                     ) {
                         beginDrawingPhase(room, word)
                     }
@@ -713,7 +713,7 @@ class LocalWebSocketHost {
             )
         }
 
-        val choices = WordBank.pickChoices(room.usedWords, count = 4)
+        val choices = WordBank.pickChoices(room.usedWords, count = 3)
         room.turnState = TurnState(
             phase = GamePhase.CHOOSING_WORD,
             currentRound = round,

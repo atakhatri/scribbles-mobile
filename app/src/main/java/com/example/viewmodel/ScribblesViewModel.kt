@@ -21,6 +21,7 @@ import com.example.model.GamePhase
 import com.example.model.Player
 import com.example.model.RoomConfig
 import com.example.model.RoomSummary
+import com.example.model.ScribblesNames
 import com.example.model.TurnState
 import com.example.network.LocalWebSocketHost
 import com.example.network.WebSocketGameClient
@@ -36,7 +37,7 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 data class ScribblesUiState(
-    val nickname: String = "DoodleAce",
+    val nickname: String = ScribblesNames.randomNickname(),
     val avatar: AvatarConfig = AvatarConfig.random(),
     val isDarkTheme: Boolean = false,
     val isMuted: Boolean = false,
@@ -158,15 +159,8 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun loadInitialState(): ScribblesUiState {
-        val nick = prefs.getString("nickname", "DoodleAce") ?: "DoodleAce"
-        val avatar = AvatarConfig(
-            bgIndex = prefs.getInt("av_bg", 0),
-            skinIndex = prefs.getInt("av_skin", 1),
-            hairIndex = prefs.getInt("av_hair", 2),
-            eyesIndex = prefs.getInt("av_eyes", 0),
-            mouthIndex = prefs.getInt("av_mouth", 1),
-            accessoryIndex = prefs.getInt("av_acc", 0),
-        )
+        val nick = ScribblesNames.randomNickname()
+        val avatar = AvatarConfig.random()
         val dark = prefs.getBoolean("dark_theme", false)
         val muted = prefs.getBoolean("muted", false)
         soundManager.setMuted(muted)
@@ -330,7 +324,7 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateProfile(nickname: String, avatar: AvatarConfig) {
-        val cleanNick = nickname.trim().take(18).ifEmpty { "DoodleAce" }
+        val cleanNick = nickname.trim().take(18).ifEmpty { ScribblesNames.randomNickname() }
         saveProfilePrefs(cleanNick, avatar)
         _uiState.update { it.copy(nickname = cleanNick, avatar = avatar) }
         if (_uiState.value.currentScreen != AppScreen.HOME) {
@@ -342,14 +336,16 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
     fun setNicknameDraft(nickname: String) {
         val clean = nickname.take(18)
         _uiState.update { it.copy(nickname = clean) }
-        saveProfilePrefs(clean.ifBlank { "DoodleAce" }, _uiState.value.avatar)
+        if (clean.isNotBlank()) {
+            saveProfilePrefs(clean, _uiState.value.avatar)
+        }
     }
 
     fun randomizeAvatar() {
         soundManager.playEffect(SoundEffect.CLICK)
         val next = AvatarConfig.random()
         _uiState.update { it.copy(avatar = next) }
-        saveProfilePrefs(_uiState.value.nickname.ifBlank { "DoodleAce" }, next)
+        saveProfilePrefs(_uiState.value.nickname.ifBlank { ScribblesNames.randomNickname() }, next)
     }
 
     fun toggleDarkTheme() {

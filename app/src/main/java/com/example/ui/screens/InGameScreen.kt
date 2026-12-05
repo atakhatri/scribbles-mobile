@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Timer
@@ -111,12 +112,13 @@ fun InGameScreen(
     onSendGuessOrChat: (String) -> Unit,
     onLeaveRoom: () -> Unit,
 ) {
-    BackHandler { onLeaveRoom() }
-
     val extra = LocalScribblesColors.current
     var guessInput by remember { mutableStateOf("") }
     var showScoreboardSheet by remember { mutableStateOf(false) }
     var showChatHistorySheet by remember { mutableStateOf(false) }
+    var showExitConfirm by remember { mutableStateOf(false) }
+
+    BackHandler { showExitConfirm = true }
 
     val turn = state.turnState
     val isUrgent = turn.phase == GamePhase.DRAWING && turn.secondsRemaining in 1..10
@@ -206,16 +208,57 @@ fun InGameScreen(
                                         turn.phase == GamePhase.TURN_END -> turn.revealedWordOnEnd.uppercase()
                                         else -> turn.maskedWord
                                     }
-                                    Text(
-                                        text = objectiveText.ifBlank { "_ _ _" },
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        color = if (state.isYourTurnToDraw) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    val wordLengthLabel = remember(
+                                        turn.phase,
+                                        turn.secretWord,
+                                        turn.maskedWord,
+                                        state.isYourTurnToDraw,
+                                    ) {
+                                        if (turn.phase != GamePhase.DRAWING) {
+                                            ""
+                                        } else if (state.isYourTurnToDraw && turn.secretWord.isNotBlank()) {
+                                            val parts = turn.secretWord.trim()
+                                                .split(Regex("\\s+"))
+                                                .filter { it.isNotEmpty() }
+                                            if (parts.isEmpty()) ""
+                                            else if (parts.size == 1) "${parts[0].length} letters"
+                                            else parts.joinToString("+") { it.length.toString() } + " letters"
+                                        } else if (turn.maskedWord.isNotBlank()) {
+                                            val segments = turn.maskedWord.trim()
+                                                .split(Regex(" {3,}"))
+                                                .map { seg -> seg.replace(" ", "").length }
+                                                .filter { it > 0 }
+                                            if (segments.isEmpty()) ""
+                                            else if (segments.size == 1) "${segments[0]} letters"
+                                            else segments.joinToString("+") + " letters"
+                                        } else {
+                                            ""
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = objectiveText.ifBlank { "_ _ _" },
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = if (state.isYourTurnToDraw) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (wordLengthLabel.isNotEmpty()) {
+                                            RoleBadgePill(
+                                                label = wordLengthLabel,
+                                                bgColor = extra.badgeDrawingBg,
+                                                fgColor = extra.badgeDrawingFg,
+                                                modifier = Modifier.testTag("word_length_badge"),
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -249,7 +292,7 @@ fun InGameScreen(
                                 }
 
                                 IconButton(
-                                    onClick = onLeaveRoom,
+                                    onClick = { showExitConfirm = true },
                                     modifier = Modifier
                                         .size(44.dp)
                                         .testTag("leave_game_button"),
@@ -452,12 +495,19 @@ fun InGameScreen(
         }
     }
 
-    // Word Choice Dialog (fixed 30s countdown)
+    // Word Choice Dialog (fixed 30s countdown, 3 words + Custom Word option)
     if (state.isYourTurnToPickWord && turn.wordChoices.isNotEmpty()) {
+        var customWordMode by remember(turn.currentRound, turn.turnIndexInRound, turn.drawerId) {
+            mutableStateOf(false)
+        }
+        var customWordInput by remember(turn.currentRound, turn.turnIndexInRound, turn.drawerId) {
+            mutableStateOf("")
+        }
+
         Dialog(onDismissRequest = {}) {
             GameCard(contentPadding = PaddingValues(20.dp)) {
                 Text(
-                    text = "Pick a Word to Draw!",
+                    text = if (customWordMode) "Enter Custom Word" else "Pick a Word to Draw!",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
@@ -472,30 +522,167 @@ fun InGameScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(14.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    turn.wordChoices.take(4).forEachIndexed { idx, word ->
-                        val btnColor = when (idx % 4) {
-                            0 -> SplashOrange
-                            1 -> PopTeal
-                            2 -> PopCoral
-                            else -> LilacPop
+
+                if (!customWordMode) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        turn.wordChoices.take(3).forEachIndexed { idx, word ->
+                            val btnColor = when (idx % 3) {
+                                0 -> SplashOrange
+                                1 -> PopTeal
+                                else -> PopCoral
+                            }
+                            val txtColor = if (idx % 3 == 0) InkOutline else Color.White
+                            val letterCount = word.count { it != ' ' }
+                            ArcadeButton(
+                                onClick = { onChooseWord(word) },
+                                containerColor = btnColor,
+                                contentColor = txtColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("word_choice_$idx"),
+                            ) {
+                                Text(
+                                    text = "${word.uppercase()} ($letterCount)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        val txtColor = if (idx % 4 == 0) InkOutline else Color.White
+
                         ArcadeButton(
-                            onClick = { onChooseWord(word) },
-                            containerColor = btnColor,
-                            contentColor = txtColor,
+                            onClick = { customWordMode = true },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("word_choice_$idx"),
+                                .testTag("custom_word_button"),
                         ) {
+                            Icon(
+                                Icons.Filled.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.size(8.dp))
                             Text(
-                                text = word.uppercase(),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "CUSTOM WORD",
+                                style = MaterialTheme.typography.labelLarge,
                             )
                         }
+                    }
+                } else {
+                    val sanitizedCustom = customWordInput.replace(Regex("\\s+"), " ").trim()
+                    val customLetters = sanitizedCustom.count { it != ' ' }
+                    OutlinedTextField(
+                        value = customWordInput,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isLetter() || it == ' ' }.take(20)
+                            customWordInput = filtered
+                        },
+                        label = { Text("Your word or phrase") },
+                        placeholder = { Text("e.g. Astronaut") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = scribblesTextFieldColors(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (sanitizedCustom.length >= 2) {
+                                onChooseWord(sanitizedCustom)
+                            }
+                        }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_word_input"),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "$customLetters letters",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.End,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ArcadeButton(
+                            onClick = { customWordMode = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("cancel_custom_word_button"),
+                        ) {
+                            Text("BACK", style = MaterialTheme.typography.labelLarge)
+                        }
+                        ArcadeButton(
+                            onClick = {
+                                if (sanitizedCustom.length >= 2) {
+                                    onChooseWord(sanitizedCustom)
+                                }
+                            },
+                            enabled = sanitizedCustom.length >= 2,
+                            containerColor = MintWin,
+                            contentColor = Color.White,
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .testTag("submit_custom_word_button"),
+                        ) {
+                            Text("DRAW THIS!", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showExitConfirm) {
+        Dialog(onDismissRequest = { showExitConfirm = false }) {
+            GameCard(contentPadding = PaddingValues(20.dp)) {
+                Text(
+                    text = "Exit Match?",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Are you sure you want to leave the ongoing game? You'll lose your current round progress.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ArcadeButton(
+                        onClick = { showExitConfirm = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cancel_leave_button"),
+                    ) {
+                        Text("STAY", style = MaterialTheme.typography.labelLarge)
+                    }
+                    ArcadeButton(
+                        onClick = {
+                            showExitConfirm = false
+                            onLeaveRoom()
+                        },
+                        containerColor = PopCoral,
+                        contentColor = Color.White,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("confirm_leave_button"),
+                    ) {
+                        Text("EXIT", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }

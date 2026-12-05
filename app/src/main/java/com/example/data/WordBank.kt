@@ -3,39 +3,44 @@ package com.example.data
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
-import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 object WordBank {
 
+    // Easy, concrete, fun-to-draw words (objects, food, animals, pop-culture & trending icons)
     private val fallbackWords: List<String> = listOf(
-        "Sun", "House", "Rocket", "Pizza", "Cat", "Tree", "Umbrella", "Crown",
-        "Sailboat", "Guitar", "Snowman", "Robot", "Cupcake", "Cactus", "Butterfly",
-        "Lighthouse", "Volcano", "Skateboard", "Telescope", "Octopus", "Submarine",
-        "Astronaut", "Hamburger", "Pineapple", "Castle", "Bicycle", "Camera",
-        "Rainbow", "Dinosaur", "Campfire", "Balloon", "Anchor", "Treasure",
-        "Backpack", "Donut", "Compass", "Penguin", "Dragon", "Treehouse",
-        "Sunglasses", "Waterfall", "Snowflake", "Popcorn", "Trophy", "Sandcastle",
-        "Spaceship", "Mermaid", "Flamingo", "Microphone", "Headphones", "Pancakes",
-        "Lightning", "Jellyfish", "Windmill", "Chameleon", "Tornado", "Mushroom",
-        "Teapot", "Surfboard", "Wizard"
+        "Cat", "Dog", "Sun", "Moon", "Star", "Cloud", "Tree", "Flower",
+        "House", "Castle", "Rocket", "Pizza", "Burger", "Taco", "Donut", "Cupcake",
+        "Popcorn", "Ice Cream", "Boba Tea", "Sushi", "Avocado", "Banana", "Apple", "Cookie",
+        "Coffee", "Hot Dog", "Pancakes", "Cake", "Robot", "Alien", "Ghost", "Ninja",
+        "Pirate", "Wizard", "Mermaid", "Dragon", "Unicorn", "Penguin", "Flamingo", "Octopus",
+        "Duck", "Frog", "Owl", "Shark", "Whale", "Butterfly", "Dinosaur", "Cactus",
+        "Mushroom", "Rainbow", "Volcano", "Tornado", "Campfire", "Snowman", "Crown", "Trophy",
+        "Guitar", "Drum", "Balloon", "Umbrella", "Sailboat", "Bicycle", "Train", "Plane",
+        "Submarine", "Spaceship", "Car", "Bus", "Camera", "Laptop", "Gamepad", "Headphones",
+        "Sunglasses", "Backpack", "Sneakers", "Hoodie", "Key", "Clock", "Book", "Lamp",
+        "Chair", "Teapot", "Anchor", "Emoji", "Selfie", "Drone", "Skateboard", "Sandcastle"
     )
 
     private val blockedTerms = setOf(
-        "wikipedia", "main page", "special", "youtube", "porn", "sex", "xxx",
-        "nsfw", "death", "deaths", "murder", "kill", "suicide", "list", "index",
-        "category", "portal", "undefined", "null", "reddit", "google", "search"
+        "wikipedia", "youtube", "porn", "sex", "xxx", "nsfw", "death", "murder",
+        "kill", "suicide", "reddit", "google", "search", "system", "theory",
+        "policy", "history", "society", "process", "concept", "problem", "issue",
+        "market", "percent", "number", "amount", "people", "person", "family",
+        "friend", "player", "thing", "stuff", "place", "event", "state", "group"
+    )
+
+    private val abstractSuffixes = listOf(
+        "tion", "sion", "ment", "ness", "ity", "ism", "ology", "graphy",
+        "ance", "ence", "ship", "ward", "ical", "able", "ible", "uous", "ize"
     )
 
     private val stopWords = setOf(
         "the", "and", "for", "with", "from", "that", "this", "what", "when",
         "where", "which", "who", "how", "why", "into", "about", "after", "before",
         "your", "their", "there", "have", "has", "been", "were", "they", "just",
-        "like", "more", "most", "very", "some", "make", "made", "today", "people"
+        "like", "more", "most", "very", "some", "make", "made", "today", "good"
     )
 
     private val httpClient = OkHttpClient.Builder()
@@ -49,22 +54,24 @@ object WordBank {
     @Volatile
     private var lastFetchTimeMs: Long = 0L
 
-    private fun standardizeWord(raw: String?): String? {
+    private fun standardizeDrawableWord(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val cleaned = raw
             .replace(Regex("[_/]+"), " ")
-            .replace(Regex("[^a-zA-Z0-9 ]+"), " ")
+            .replace(Regex("[^a-zA-Z ]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-        if (cleaned.length !in 3..18) return null
+        if (cleaned.length !in 3..12) return null
         val parts = cleaned.split(" ")
         if (parts.size > 2) return null
-        if (Regex("\\d{3,}").containsMatchIn(cleaned)) return null
 
         val lower = cleaned.lowercase(Locale.US)
         if (blockedTerms.any { lower.contains(it) }) return null
         if (parts.size == 1 && lower in stopWords) return null
         if (parts.any { it.length < 2 }) return null
+        if (parts.any { p -> abstractSuffixes.any { suf -> p.length > suf.length + 2 && p.lowercase(Locale.US).endsWith(suf) } }) {
+            return null
+        }
 
         return parts.joinToString(" ") { part ->
             part.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
@@ -74,7 +81,7 @@ object WordBank {
     private fun fetchBody(url: String): String? = runCatching {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "ScribblesAndroid/1.0")
+            .header("User-Agent", "ScribblesAndroid/1.2")
             .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) null else resp.body?.string()
@@ -85,83 +92,49 @@ object WordBank {
         val collected = linkedSetOf<String>()
         collected.addAll(fallbackWords)
 
-        // 1. Datamuse visual & pop-culture topics
-        val topics = listOf("gaming", "meme", "food", "animals", "space", "music", "movies", "sports", "fashion", "technology")
-            .shuffled()
-            .take(3)
-        for (topic in topics) {
-            val body = fetchBody("https://api.datamuse.com/words?topics=$topic&md=p&max=30") ?: continue
-            runCatching {
-                val arr = JSONArray(body)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val tags = obj.optJSONArray("tags")
-                    val isNoun = tags == null || (0 until tags.length()).any { tags.optString(it) == "n" }
-                    if (isNoun) {
-                        standardizeWord(obj.optString("word"))?.let { collected.add(it) }
-                    }
-                }
-            }
+        // Source 1: Concrete visual & pop-culture nouns via Datamuse topics
+        val visualTopics = listOf(
+            "animals", "food", "toys", "vehicles", "sports",
+            "kitchen", "clothing", "music", "camping", "beach"
+        ).shuffled().take(4)
+        for (topic in visualTopics) {
+            val body = fetchBody("https://api.datamuse.com/words?topics=$topic&md=p&max=35") ?: continue
+            parseDatamuseNouns(body, collected)
         }
 
-        // 2. Wikimedia Top Trending Pageviews (yesterday UTC)
-        val yesterday = Date(System.currentTimeMillis() - 24L * 60L * 60L * 1000L)
-        val fmt = SimpleDateFormat("yyyy/MM/dd", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        val wikiBody = fetchBody(
-            "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/${fmt.format(yesterday)}"
-        )
-        if (wikiBody != null) {
-            runCatching {
-                val articles = JSONObject(wikiBody)
-                    .optJSONArray("items")
-                    ?.optJSONObject(0)
-                    ?.optJSONArray("articles")
-                if (articles != null) {
-                    val limit = minOf(articles.length(), 100)
-                    for (i in 0 until limit) {
-                        val art = articles.optJSONObject(i)?.optString("article")
-                        standardizeWord(art)?.let { collected.add(it) }
-                    }
-                }
-            }
-        }
-
-        // 3. Reddit Hot Pop-Culture Contexts
-        listOf("memes", "gaming", "technology").forEach { sub ->
-            val redditBody = fetchBody("https://www.reddit.com/r/$sub/hot.json?limit=20") ?: return@forEach
-            runCatching {
-                val children = JSONObject(redditBody)
-                    .optJSONObject("data")
-                    ?.optJSONArray("children") ?: return@runCatching
-                for (i in 0 until children.length()) {
-                    val title = children.optJSONObject(i)?.optJSONObject("data")?.optString("title").orEmpty()
-                    title.split(Regex("\\s+")).forEach { token ->
-                        if (Regex("^[A-Z][a-z]{3,14}$").matches(token)) {
-                            standardizeWord(token)?.let { collected.add(it) }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Random Word API
-        val randBody = fetchBody("https://random-word-api.herokuapp.com/word?number=30")
-        if (randBody != null) {
-            runCatching {
-                val arr = JSONArray(randBody)
-                for (i in 0 until arr.length()) {
-                    standardizeWord(arr.optString(i))?.let { collected.add(it) }
-                }
-            }
+        // Source 2: Visual & social-context associations (cartoon, emoji, snack, costume)
+        val visualConcepts = listOf("cartoon", "emoji", "snack", "costume").shuffled().take(2)
+        for (concept in visualConcepts) {
+            val body = fetchBody("https://api.datamuse.com/words?ml=$concept&md=p&max=30") ?: continue
+            parseDatamuseNouns(body, collected)
         }
 
         dynamicWords = collected.toList()
         lastFetchTimeMs = System.currentTimeMillis()
     }
 
-    fun pickChoices(exclude: Set<String>, count: Int = 4): List<String> {
+    private fun parseDatamuseNouns(body: String, target: MutableSet<String>) {
+        runCatching {
+            val arr = JSONArray(body)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val tags = obj.optJSONArray("tags") ?: continue
+                var hasNoun = false
+                var isPropOrAdj = false
+                for (j in 0 until tags.length()) {
+                    when (tags.optString(j)) {
+                        "n" -> hasNoun = true
+                        "adj", "adv", "prop" -> isPropOrAdj = true
+                    }
+                }
+                if (hasNoun && !isPropOrAdj) {
+                    standardizeDrawableWord(obj.optString("word"))?.let { target.add(it) }
+                }
+            }
+        }
+    }
+
+    fun pickChoices(exclude: Set<String>, count: Int = 3): List<String> {
         if (System.currentTimeMillis() - lastFetchTimeMs > 25 * 60 * 1000L) {
             Thread { refreshOnlineTrendsBlocking() }.start()
         }

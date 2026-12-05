@@ -11,29 +11,37 @@ const RECONNECT_GRACE_MS = 45_000;
 const WORD_REFRESH_MS = 30 * 60 * 1000;
 
 const FALLBACK_WORDS = [
-  "Sun", "House", "Rocket", "Pizza", "Cat", "Tree", "Umbrella", "Crown",
-  "Sailboat", "Guitar", "Snowman", "Robot", "Cupcake", "Cactus", "Butterfly",
-  "Lighthouse", "Volcano", "Skateboard", "Telescope", "Octopus", "Submarine",
-  "Astronaut", "Hamburger", "Pineapple", "Castle", "Bicycle", "Camera",
-  "Rainbow", "Dinosaur", "Campfire", "Balloon", "Anchor", "Treasure",
-  "Backpack", "Donut", "Compass", "Penguin", "Dragon", "Treehouse",
-  "Sunglasses", "Waterfall", "Snowflake", "Popcorn", "Trophy", "Sandcastle",
-  "Spaceship", "Mermaid", "Flamingo", "Microphone", "Headphones", "Pancakes",
-  "Lightning", "Jellyfish", "Windmill", "Chameleon", "Tornado", "Mushroom",
-  "Teapot", "Surfboard", "Wizard"
+  "Cat", "Dog", "Sun", "Moon", "Star", "Cloud", "Tree", "Flower",
+  "House", "Castle", "Rocket", "Pizza", "Burger", "Taco", "Donut", "Cupcake",
+  "Popcorn", "Ice Cream", "Boba Tea", "Sushi", "Avocado", "Banana", "Apple", "Cookie",
+  "Coffee", "Hot Dog", "Pancakes", "Cake", "Robot", "Alien", "Ghost", "Ninja",
+  "Pirate", "Wizard", "Mermaid", "Dragon", "Unicorn", "Penguin", "Flamingo", "Octopus",
+  "Duck", "Frog", "Owl", "Shark", "Whale", "Butterfly", "Dinosaur", "Cactus",
+  "Mushroom", "Rainbow", "Volcano", "Tornado", "Campfire", "Snowman", "Crown", "Trophy",
+  "Guitar", "Drum", "Balloon", "Umbrella", "Sailboat", "Bicycle", "Train", "Plane",
+  "Submarine", "Spaceship", "Car", "Bus", "Camera", "Laptop", "Gamepad", "Headphones",
+  "Sunglasses", "Backpack", "Sneakers", "Hoodie", "Key", "Clock", "Book", "Lamp",
+  "Chair", "Teapot", "Anchor", "Emoji", "Selfie", "Drone", "Skateboard", "Sandcastle"
 ];
 
 const BLOCKED_TERMS = new Set([
-  "wikipedia", "main page", "special", "youtube", "porn", "sex", "xxx",
-  "nsfw", "death", "deaths", "murder", "kill", "suicide", "list", "index",
-  "category", "portal", "undefined", "null", "reddit", "google", "search"
+  "wikipedia", "youtube", "porn", "sex", "xxx", "nsfw", "death", "murder",
+  "kill", "suicide", "reddit", "google", "search", "system", "theory",
+  "policy", "history", "society", "process", "concept", "problem", "issue",
+  "market", "percent", "number", "amount", "people", "person", "family",
+  "friend", "player", "thing", "stuff", "place", "event", "state", "group"
 ]);
+
+const ABSTRACT_SUFFIXES = [
+  "tion", "sion", "ment", "ness", "ity", "ism", "ology", "graphy",
+  "ance", "ence", "ship", "ward", "ical", "able", "ible", "uous", "ize"
+];
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "from", "that", "this", "what", "when",
   "where", "which", "who", "how", "why", "into", "about", "after", "before",
   "your", "their", "there", "have", "has", "been", "were", "they", "just",
-  "like", "more", "most", "very", "some", "make", "made", "today", "people"
+  "like", "more", "most", "very", "some", "make", "made", "today", "good"
 ]);
 
 let dynamicWordPool = [...FALLBACK_WORDS];
@@ -41,16 +49,15 @@ let lastWordFetchAt = 0;
 
 function standardizeWord(raw) {
   if (!raw || typeof raw !== "string") return null;
-  let cleaned = raw
+  const cleaned = raw
     .replace(/[_/]+/g, " ")
-    .replace(/[^a-zA-Z0-9 ]+/g, " ")
+    .replace(/[^a-zA-Z ]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!cleaned || cleaned.length < 3 || cleaned.length > 18) return null;
+  if (!cleaned || cleaned.length < 3 || cleaned.length > 12) return null;
   const parts = cleaned.split(" ");
   if (parts.length > 2) return null;
-  if (/\d{3,}/.test(cleaned)) return null;
 
   const lower = cleaned.toLowerCase();
   for (const bad of BLOCKED_TERMS) {
@@ -58,8 +65,13 @@ function standardizeWord(raw) {
   }
   if (parts.length === 1 && STOP_WORDS.has(lower)) return null;
   if (parts.some((p) => p.length < 2)) return null;
+  for (const p of parts) {
+    const pl = p.toLowerCase();
+    if (ABSTRACT_SUFFIXES.some((suf) => pl.length > suf.length + 2 && pl.endsWith(suf))) {
+      return null;
+    }
+  }
 
-  // Title Case standardization
   return parts
     .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
     .join(" ");
@@ -72,7 +84,7 @@ async function fetchJsonWithTimeout(url, headers = {}) {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        "User-Agent": "ScribblesGameServer/1.0",
+        "User-Agent": "ScribblesGameServer/1.2",
         ...headers
       }
     });
@@ -85,77 +97,50 @@ async function fetchJsonWithTimeout(url, headers = {}) {
   }
 }
 
+function collectDatamuseNouns(data, collected) {
+  if (!Array.isArray(data)) return;
+  for (const item of data) {
+    if (!Array.isArray(item.tags)) continue;
+    const isNoun = item.tags.includes("n");
+    const isNonVisual =
+      item.tags.includes("adj") ||
+      item.tags.includes("adv") ||
+      item.tags.includes("prop");
+    if (!isNoun || isNonVisual) continue;
+    const std = standardizeWord(item.word);
+    if (std) collected.add(std);
+  }
+}
+
 async function refreshOnlineWordPool() {
   const collected = new Set(FALLBACK_WORDS);
 
-  // Source 1: Datamuse visual, pop-culture & social media topics
-  const topics = ["gaming", "meme", "food", "animals", "space", "music", "movies", "sports", "fashion", "technology"];
+  // Source 1: Concrete visual & pop-culture nouns via Datamuse topics
+  const topics = [
+    "animals", "food", "toys", "vehicles", "sports",
+    "kitchen", "clothing", "music", "camping", "beach"
+  ];
   const pickedTopics = [...topics].sort(() => Math.random() - 0.5).slice(0, 4);
   for (const topic of pickedTopics) {
     const data = await fetchJsonWithTimeout(
       `https://api.datamuse.com/words?topics=${encodeURIComponent(topic)}&md=p&max=35`
     );
-    if (Array.isArray(data)) {
-      for (const item of data) {
-        const isNoun = !Array.isArray(item.tags) || item.tags.includes("n");
-        if (!isNoun) continue;
-        const std = standardizeWord(item.word);
-        if (std) collected.add(std);
-      }
-    }
+    collectDatamuseNouns(data, collected);
   }
 
-  // Source 2: Wikimedia Top Trending Pageviews (yesterday UTC for guaranteed availability)
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const yyyy = yesterday.getUTCFullYear();
-  const mm = String(yesterday.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(yesterday.getUTCDate()).padStart(2, "0");
-  const wikiData = await fetchJsonWithTimeout(
-    `https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/${yyyy}/${mm}/${dd}`
-  );
-  const articles = wikiData?.items?.[0]?.articles;
-  if (Array.isArray(articles)) {
-    for (const entry of articles.slice(0, 120)) {
-      const std = standardizeWord(entry.article);
-      if (std) collected.add(std);
-    }
-  }
-
-  // Source 3: Reddit Hot Pop-Culture & Trending Contexts (memes / technology / showerthoughts)
-  const subreddits = ["memes", "gaming", "technology"];
-  for (const sub of subreddits) {
-    const reddit = await fetchJsonWithTimeout(
-      `https://www.reddit.com/r/${sub}/hot.json?limit=25`
+  // Source 2: Visual & social-context associations
+  const concepts = ["cartoon", "emoji", "snack", "costume"];
+  const pickedConcepts = [...concepts].sort(() => Math.random() - 0.5).slice(0, 2);
+  for (const concept of pickedConcepts) {
+    const data = await fetchJsonWithTimeout(
+      `https://api.datamuse.com/words?ml=${encodeURIComponent(concept)}&md=p&max=30`
     );
-    const posts = reddit?.data?.children;
-    if (Array.isArray(posts)) {
-      for (const post of posts) {
-        const title = String(post?.data?.title || "");
-        const words = title.split(/\s+/);
-        for (const w of words) {
-          if (/^[A-Z][a-z]{3,14}$/.test(w)) {
-            const std = standardizeWord(w);
-            if (std) collected.add(std);
-          }
-        }
-      }
-    }
-  }
-
-  // Source 4: Random Word API for variety
-  const randomWords = await fetchJsonWithTimeout(
-    "https://random-word-api.herokuapp.com/word?number=40"
-  );
-  if (Array.isArray(randomWords)) {
-    for (const w of randomWords) {
-      const std = standardizeWord(w);
-      if (std) collected.add(std);
-    }
+    collectDatamuseNouns(data, collected);
   }
 
   dynamicWordPool = Array.from(collected);
   lastWordFetchAt = Date.now();
-  console.log(`[WordPool] Refreshed ${dynamicWordPool.length} standardized words from online trends.`);
+  console.log(`[WordPool] Refreshed ${dynamicWordPool.length} easy drawable words.`);
 }
 
 const rooms = new Map();
@@ -204,9 +189,9 @@ function pickWordChoices(usedWords) {
     refreshOnlineWordPool().catch(() => {});
   }
   let pool = dynamicWordPool.filter((w) => !usedWords.has(w));
-  if (pool.length < 4) pool = [...dynamicWordPool];
+  if (pool.length < 3) pool = [...dynamicWordPool];
   const shuffled = [...pool].sort(() => Math.random() - 0.5);
-  return shuffled.slice(0, 4);
+  return shuffled.slice(0, 3);
 }
 
 function buildMaskedWord(word, revealedIndices) {
@@ -1009,8 +994,8 @@ wss.on("connection", (ws) => {
       case "choose_word": {
         const room = rooms.get(client.roomCode);
         if (!room) return;
-        const word = String(data.word || "").trim();
-        if (room.turnState.phase === "CHOOSING_WORD" && room.turnState.drawerId === client.playerId && word) {
+        const word = String(data.word || "").replace(/\s+/g, " ").trim().slice(0, 22);
+        if (room.turnState.phase === "CHOOSING_WORD" && room.turnState.drawerId === client.playerId && word.length >= 2) {
           beginDrawingPhase(room, word);
         }
         break;

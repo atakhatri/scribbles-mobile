@@ -59,6 +59,19 @@ data class AvatarConfig(
     }
 }
 
+object ScribblesNames {
+    private val prefixes = listOf(
+        "Doodle", "Sketch", "Ink", "Pixel", "Chalk", "Neon", "Color", "Brush",
+        "Crayon", "Pastel", "Marker", "Canvas", "Spark", "Pop", "Splash", "Art"
+    )
+    private val suffixes = listOf(
+        "Ace", "Fox", "Panda", "Otter", "Wiz", "Hero", "Kiwi", "Cat",
+        "Lynx", "Wolf", "Duck", "Owl", "Frog", "Bear", "Jay", "Bee"
+    )
+
+    fun randomNickname(): String = "${prefixes.random()}${suffixes.random()}"
+}
+
 data class Player(
     val id: String,
     val nickname: String,
