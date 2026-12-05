@@ -42,8 +42,10 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,12 +67,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.example.BuildConfig
 import com.example.R
 import com.example.model.AvatarConfig
 import com.example.model.ConnectionStatus
 import com.example.model.RoomSummary
+import com.example.update.UpdateCheckResult
 import com.example.ui.components.ArcadeButton
 import com.example.ui.components.AvatarBuilderDialog
 import com.example.ui.components.AvatarGraphic
@@ -98,6 +104,9 @@ fun HomeScreen(
     onRefreshRooms: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleMute: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: (UpdateCheckResult.UpdateAvailable) -> Unit,
+    onDismissUpdateDialog: () -> Unit,
     onDismissError: () -> Unit,
 ) {
     var showAvatarModal by remember { mutableStateOf(false) }
@@ -276,9 +285,10 @@ fun HomeScreen(
                 SettingsSidebarSheet(
                     isDarkTheme = state.isDarkTheme,
                     isMuted = state.isMuted,
-                    isCloudMode = state.activeWsUrl.startsWith("wss://"),
+                    isCheckingUpdate = state.updateCheckResult is UpdateCheckResult.Checking,
                     onToggleTheme = onToggleTheme,
                     onToggleMute = onToggleMute,
+                    onCheckForUpdates = onCheckForUpdates,
                     onClose = { showSettingsSidebar = false },
                 )
             }
@@ -296,15 +306,25 @@ fun HomeScreen(
             },
         )
     }
+
+    if (state.updateCheckResult !is UpdateCheckResult.Idle) {
+        UpdateStatusDialog(
+            result = state.updateCheckResult,
+            downloadNotice = state.updateDownloadNotice,
+            onDownload = onDownloadUpdate,
+            onDismiss = onDismissUpdateDialog,
+        )
+    }
 }
 
 @Composable
 private fun SettingsSidebarSheet(
     isDarkTheme: Boolean,
     isMuted: Boolean,
-    isCloudMode: Boolean,
+    isCheckingUpdate: Boolean,
     onToggleTheme: () -> Unit,
     onToggleMute: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     onClose: () -> Unit,
 ) {
     val extra = LocalScribblesColors.current
@@ -445,27 +465,177 @@ private fun SettingsSidebarSheet(
 
             Spacer(Modifier.weight(1f))
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+            Column(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = "Version ${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ArcadeButton(
+                    onClick = onCheckForUpdates,
+                    enabled = !isCheckingUpdate,
+                    containerColor = PopTeal,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("check_updates_button"),
+                ) {
+                    if (isCheckingUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("CHECKING...", style = MaterialTheme.typography.labelLarge)
+                    } else {
+                        Icon(
+                            Icons.Filled.SystemUpdate,
+                            contentDescription = "Check for updates",
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("CHECK FOR UPDATES", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateStatusDialog(
+    result: UpdateCheckResult,
+    downloadNotice: String?,
+    onDownload: (UpdateCheckResult.UpdateAvailable) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        GameCard(contentPadding = PaddingValues(20.dp)) {
+            when (result) {
+                UpdateCheckResult.Idle -> Unit
+                UpdateCheckResult.Checking -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = SplashOrange)
+                        Text(
+                            text = "Checking for updates...",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
                     Text(
-                        text = if (isCloudMode) "Render Cloud Server" else "Local LAN Host Mode",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        text = "You're Up to Date!",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MintWin,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = if (isCloudMode) {
-                            "Real-time WebSocket sync active across devices."
-                        } else {
-                            "Using local host fallback until Render WS URL is configured."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "Scribbles v${result.currentVersionName} is already the latest version.",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(16.dp))
+                    ArcadeButton(
+                        onClick = onDismiss,
+                        containerColor = SplashOrange,
+                        contentColor = InkOutline,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("AWESOME", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                is UpdateCheckResult.UpdateAvailable -> {
+                    Text(
+                        text = "Update Available: v${result.versionName}",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = SplashOrange,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = result.releaseNotes,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (downloadNotice != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = downloadNotice,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MintWin,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ArcadeButton(
+                            onClick = onDismiss,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("LATER", style = MaterialTheme.typography.labelLarge)
+                        }
+                        ArcadeButton(
+                            onClick = { onDownload(result) },
+                            containerColor = MintWin,
+                            contentColor = Color.White,
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .testTag("download_update_button"),
+                        ) {
+                            Text(
+                                text = if (result.isDirectApk) "DOWNLOAD APK" else "OPEN RELEASE",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    Text(
+                        text = "Update Check",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = PopCoral,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = result.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    ArcadeButton(
+                        onClick = onDismiss,
+                        containerColor = SplashOrange,
+                        contentColor = InkOutline,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("CLOSE", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
@@ -477,6 +647,7 @@ private fun WsStatusPill(status: ConnectionStatus) {
     val (label, dotColor) = when (status) {
         ConnectionStatus.CONNECTED -> "WebSocket Live" to MintWin
         ConnectionStatus.CONNECTING -> "Connecting..." to SplashOrange
+        ConnectionStatus.RECONNECTING -> "Reconnecting..." to SplashOrange
         ConnectionStatus.ERROR -> "Reconnecting..." to PopCoral
         ConnectionStatus.DISCONNECTED -> "Offline" to MaterialTheme.colorScheme.onSurfaceVariant
     }

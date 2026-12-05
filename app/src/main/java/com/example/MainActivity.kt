@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -48,6 +49,14 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            LaunchedEffect(state.currentScreen) {
+                if (state.currentScreen == AppScreen.LOBBY || state.currentScreen == AppScreen.IN_GAME) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
             ScribblesTheme(darkTheme = state.isDarkTheme) {
                 Crossfade(
                     targetState = state.currentScreen,
@@ -65,6 +74,9 @@ class MainActivity : ComponentActivity() {
                             onRefreshRooms = viewModel::refreshRooms,
                             onToggleTheme = viewModel::toggleDarkTheme,
                             onToggleMute = viewModel::toggleMuted,
+                            onCheckForUpdates = viewModel::checkForUpdates,
+                            onDownloadUpdate = viewModel::downloadUpdate,
+                            onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                             onDismissError = viewModel::dismissError,
                         )
                         AppScreen.LOBBY -> LobbyScreen(

@@ -3,11 +3,14 @@ const crypto = require("crypto");
 const { WebSocketServer, WebSocket } = require("ws");
 
 const PORT = Number(process.env.PORT) || 8765;
+const MAX_PLAYERS = 10;
 const WORD_CHOICE_SECONDS = 30;
 const MIN_TURN_SECONDS = 120;
 const MAX_TURN_SECONDS = 180;
+const RECONNECT_GRACE_MS = 45_000;
+const WORD_REFRESH_MS = 30 * 60 * 1000;
 
-const WORD_BANK = [
+const FALLBACK_WORDS = [
   "Sun", "House", "Rocket", "Pizza", "Cat", "Tree", "Umbrella", "Crown",
   "Sailboat", "Guitar", "Snowman", "Robot", "Cupcake", "Cactus", "Butterfly",
   "Lighthouse", "Volcano", "Skateboard", "Telescope", "Octopus", "Submarine",
@@ -20,8 +23,144 @@ const WORD_BANK = [
   "Teapot", "Surfboard", "Wizard"
 ];
 
+const BLOCKED_TERMS = new Set([
+  "wikipedia", "main page", "special", "youtube", "porn", "sex", "xxx",
+  "nsfw", "death", "deaths", "murder", "kill", "suicide", "list", "index",
+  "category", "portal", "undefined", "null", "reddit", "google", "search"
+]);
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "from", "that", "this", "what", "when",
+  "where", "which", "who", "how", "why", "into", "about", "after", "before",
+  "your", "their", "there", "have", "has", "been", "were", "they", "just",
+  "like", "more", "most", "very", "some", "make", "made", "today", "people"
+]);
+
+let dynamicWordPool = [...FALLBACK_WORDS];
+let lastWordFetchAt = 0;
+
+function standardizeWord(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  let cleaned = raw
+    .replace(/[_/]+/g, " ")
+    .replace(/[^a-zA-Z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned || cleaned.length < 3 || cleaned.length > 18) return null;
+  const parts = cleaned.split(" ");
+  if (parts.length > 2) return null;
+  if (/\d{3,}/.test(cleaned)) return null;
+
+  const lower = cleaned.toLowerCase();
+  for (const bad of BLOCKED_TERMS) {
+    if (lower.includes(bad)) return null;
+  }
+  if (parts.length === 1 && STOP_WORDS.has(lower)) return null;
+  if (parts.some((p) => p.length < 2)) return null;
+
+  // Title Case standardization
+  return parts
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+    .join(" ");
+}
+
+async function fetchJsonWithTimeout(url, headers = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "ScribblesGameServer/1.0",
+        ...headers
+      }
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshOnlineWordPool() {
+  const collected = new Set(FALLBACK_WORDS);
+
+  // Source 1: Datamuse visual, pop-culture & social media topics
+  const topics = ["gaming", "meme", "food", "animals", "space", "music", "movies", "sports", "fashion", "technology"];
+  const pickedTopics = [...topics].sort(() => Math.random() - 0.5).slice(0, 4);
+  for (const topic of pickedTopics) {
+    const data = await fetchJsonWithTimeout(
+      `https://api.datamuse.com/words?topics=${encodeURIComponent(topic)}&md=p&max=35`
+    );
+    if (Array.isArray(data)) {
+      for (const item of data) {
+        const isNoun = !Array.isArray(item.tags) || item.tags.includes("n");
+        if (!isNoun) continue;
+        const std = standardizeWord(item.word);
+        if (std) collected.add(std);
+      }
+    }
+  }
+
+  // Source 2: Wikimedia Top Trending Pageviews (yesterday UTC for guaranteed availability)
+  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const yyyy = yesterday.getUTCFullYear();
+  const mm = String(yesterday.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(yesterday.getUTCDate()).padStart(2, "0");
+  const wikiData = await fetchJsonWithTimeout(
+    `https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/${yyyy}/${mm}/${dd}`
+  );
+  const articles = wikiData?.items?.[0]?.articles;
+  if (Array.isArray(articles)) {
+    for (const entry of articles.slice(0, 120)) {
+      const std = standardizeWord(entry.article);
+      if (std) collected.add(std);
+    }
+  }
+
+  // Source 3: Reddit Hot Pop-Culture & Trending Contexts (memes / technology / showerthoughts)
+  const subreddits = ["memes", "gaming", "technology"];
+  for (const sub of subreddits) {
+    const reddit = await fetchJsonWithTimeout(
+      `https://www.reddit.com/r/${sub}/hot.json?limit=25`
+    );
+    const posts = reddit?.data?.children;
+    if (Array.isArray(posts)) {
+      for (const post of posts) {
+        const title = String(post?.data?.title || "");
+        const words = title.split(/\s+/);
+        for (const w of words) {
+          if (/^[A-Z][a-z]{3,14}$/.test(w)) {
+            const std = standardizeWord(w);
+            if (std) collected.add(std);
+          }
+        }
+      }
+    }
+  }
+
+  // Source 4: Random Word API for variety
+  const randomWords = await fetchJsonWithTimeout(
+    "https://random-word-api.herokuapp.com/word?number=40"
+  );
+  if (Array.isArray(randomWords)) {
+    for (const w of randomWords) {
+      const std = standardizeWord(w);
+      if (std) collected.add(std);
+    }
+  }
+
+  dynamicWordPool = Array.from(collected);
+  lastWordFetchAt = Date.now();
+  console.log(`[WordPool] Refreshed ${dynamicWordPool.length} standardized words from online trends.`);
+}
+
 const rooms = new Map();
-const clients = new Map(); // clientId -> { id, ws, roomCode }
+const clients = new Map(); // clientId -> { id, ws, roomCode, playerToken }
+const disconnectTimers = new Map(); // `${roomCode}:${playerToken}` -> Timeout
 
 function clampTurnDuration(sec) {
   const n = Number(sec);
@@ -61,10 +200,13 @@ function generateRoomCode() {
 }
 
 function pickWordChoices(usedWords) {
-  let pool = WORD_BANK.filter((w) => !usedWords.has(w));
-  if (pool.length < 3) pool = [...WORD_BANK];
+  if (Date.now() - lastWordFetchAt > WORD_REFRESH_MS) {
+    refreshOnlineWordPool().catch(() => {});
+  }
+  let pool = dynamicWordPool.filter((w) => !usedWords.has(w));
+  if (pool.length < 4) pool = [...dynamicWordPool];
   const shuffled = [...pool].sort(() => Math.random() - 0.5);
-  return shuffled.slice(0, 3);
+  return shuffled.slice(0, 4);
 }
 
 function buildMaskedWord(word, revealedIndices) {
@@ -97,6 +239,20 @@ function send(ws, payload) {
   }
 }
 
+function publicPlayer(p) {
+  return {
+    id: p.id,
+    nickname: p.nickname,
+    avatar: p.avatar,
+    score: p.score,
+    isAdmin: p.isAdmin,
+    isDrawing: p.isDrawing,
+    hasGuessed: p.hasGuessed,
+    isReady: p.isReady,
+    isConnected: p.isConnected !== false
+  };
+}
+
 function buildRoomListPayload() {
   const list = [];
   for (const room of rooms.values()) {
@@ -106,7 +262,7 @@ function buildRoomListPayload() {
       name: room.name,
       hostName: host ? host.nickname : "Host",
       playerCount: room.players.length,
-      maxPlayers: 8,
+      maxPlayers: MAX_PLAYERS,
       status: room.turnState.phase === "LOBBY" ? "In Lobby" : "In Game",
       wsUrl: ""
     });
@@ -154,29 +310,32 @@ function broadcastToRoom(room, payload, excludeClientId = null) {
 }
 
 function broadcastRoomSnapshot(room) {
+  const sanitizedPlayers = room.players.map(publicPlayer);
   for (const client of clients.values()) {
     if (client.roomCode === room.code) {
+      const player = room.players.find((p) => p.token === client.playerToken || p.id === client.id);
+      const pid = player ? player.id : client.id;
       send(client.ws, {
         type: "room_snapshot",
         roomCode: room.code,
         roomName: room.name,
         config: room.config,
-        players: room.players,
-        turnState: turnPayloadForPlayer(room.turnState, client.id)
+        players: sanitizedPlayers,
+        turnState: turnPayloadForPlayer(room.turnState, pid)
       });
     }
   }
 }
 
-function sendJoinedRoom(client, room) {
+function sendJoinedRoom(client, room, playerId) {
   send(client.ws, {
     type: "joined_room",
     roomCode: room.code,
     roomName: room.name,
-    yourPlayerId: client.id,
+    yourPlayerId: playerId,
     config: room.config,
-    players: room.players,
-    turnState: turnPayloadForPlayer(room.turnState, client.id),
+    players: room.players.map(publicPlayer),
+    turnState: turnPayloadForPlayer(room.turnState, playerId),
     strokes: room.strokes,
     chatHistory: room.chatHistory.slice(-80)
   });
@@ -493,35 +652,45 @@ function handleChatOrGuess(room, playerId, text) {
   broadcastToRoom(room, { type: "chat_message", message: normalMsg });
 }
 
-function leaveRoom(client) {
-  const code = client.roomCode;
-  if (!code) return;
-  client.roomCode = null;
-  const room = rooms.get(code);
-  if (!room) return;
+function promoteNextAdminAndRenameRoom(room) {
+  if (room.players.length === 0) return;
+  const connectedFirst = room.players.find((p) => p.isConnected !== false) || room.players[0];
+  room.players = room.players.map((p) => ({
+    ...p,
+    isAdmin: p.id === connectedFirst.id
+  }));
+  room.name = `${connectedFirst.nickname}'s Room`;
+  pushSystemChat(room, `${connectedFirst.nickname} is now the host!`);
+}
 
-  const leftPlayer = room.players.find((p) => p.id === client.id);
-  room.players = room.players.filter((p) => p.id !== client.id);
+function removePlayerFromRoom(room, playerId) {
+  const leftPlayer = room.players.find((p) => p.id === playerId);
+  if (!leftPlayer) return;
+  const key = `${room.code}:${leftPlayer.token}`;
+  if (disconnectTimers.has(key)) {
+    clearTimeout(disconnectTimers.get(key));
+    disconnectTimers.delete(key);
+  }
+
+  room.players = room.players.filter((p) => p.id !== playerId);
 
   if (room.players.length === 0) {
     clearTimers(room);
-    rooms.delete(code);
+    rooms.delete(room.code);
     broadcastRoomList();
     return;
   }
 
-  if (leftPlayer && leftPlayer.isAdmin && room.players.length > 0) {
-    room.players[0] = { ...room.players[0], isAdmin: true };
-  }
-  if (leftPlayer) {
-    pushSystemChat(room, `${leftPlayer.nickname} left the room.`);
+  pushSystemChat(room, `${leftPlayer.nickname} left the room.`);
+  if (leftPlayer.isAdmin) {
+    promoteNextAdminAndRenameRoom(room);
   }
 
   if (room.turnState.phase !== "LOBBY" && room.turnState.phase !== "GAME_OVER") {
     if (room.players.length < 2) {
       finishGame(room);
-    } else if (room.turnState.drawerId === client.id) {
-      endCurrentTurn(room, `${leftPlayer ? leftPlayer.nickname : "Drawer"} disconnected`);
+    } else if (room.turnState.drawerId === playerId) {
+      endCurrentTurn(room, `${leftPlayer.nickname} left`);
     } else {
       broadcastRoomSnapshot(room);
     }
@@ -529,6 +698,36 @@ function leaveRoom(client) {
     broadcastRoomSnapshot(room);
   }
   broadcastRoomList();
+}
+
+function handleSocketDisconnect(client) {
+  const code = client.roomCode;
+  if (!code) return;
+  client.roomCode = null;
+  const room = rooms.get(code);
+  if (!room) return;
+
+  const player = room.players.find((p) => p.id === client.playerId || p.id === client.id);
+  if (!player) return;
+
+  player.isConnected = false;
+  broadcastRoomSnapshot(room);
+
+  const key = `${code}:${player.token}`;
+  if (disconnectTimers.has(key)) {
+    clearTimeout(disconnectTimers.get(key));
+  }
+  const timer = setTimeout(() => {
+    disconnectTimers.delete(key);
+    const currentRoom = rooms.get(code);
+    if (!currentRoom) return;
+    const stillOffline = currentRoom.players.find((p) => p.id === player.id && p.isConnected === false);
+    if (stillOffline) {
+      removePlayerFromRoom(currentRoom, player.id);
+    }
+  }, RECONNECT_GRACE_MS);
+
+  disconnectTimers.set(key, timer);
 }
 
 const server = http.createServer((req, res) => {
@@ -539,7 +738,8 @@ const server = http.createServer((req, res) => {
         ok: true,
         service: "scribbles-ws-server",
         activeRooms: rooms.size,
-        connectedClients: clients.size
+        connectedClients: clients.size,
+        wordPoolSize: dynamicWordPool.length
       })
     );
     return;
@@ -552,7 +752,7 @@ const wss = new WebSocketServer({ server });
 
 wss.on("connection", (ws) => {
   const clientId = crypto.randomUUID();
-  const client = { id: clientId, ws, roomCode: null };
+  const client = { id: clientId, ws, roomCode: null, playerToken: "", playerId: clientId };
   clients.set(clientId, client);
 
   send(ws, buildRoomListPayload());
@@ -571,10 +771,17 @@ wss.on("connection", (ws) => {
         break;
       }
       case "create_room": {
-        leaveRoom(client);
+        if (client.roomCode) {
+          const prevRoom = rooms.get(client.roomCode);
+          if (prevRoom) removePlayerFromRoom(prevRoom, client.playerId);
+          client.roomCode = null;
+        }
+        const token = String(data.playerToken || clientId);
+        client.playerToken = token;
+        client.playerId = clientId;
         const nickname = String(data.nickname || "Player").trim().slice(0, 18) || "Player";
         const avatar = sanitizeAvatar(data.avatar);
-        const roomName = String(data.roomName || `${nickname}'s Room`).trim().slice(0, 28) || `${nickname}'s Room`;
+        const roomName = `${nickname}'s Room`;
         const cfgIn = data.config || {};
         const config = {
           totalRounds: clampRounds(cfgIn.totalRounds),
@@ -588,13 +795,15 @@ wss.on("connection", (ws) => {
           players: [
             {
               id: clientId,
+              token,
               nickname,
               avatar,
               score: 0,
               isAdmin: true,
               isDrawing: false,
               hasGuessed: false,
-              isReady: true
+              isReady: true,
+              isConnected: true
             }
           ],
           strokes: [],
@@ -632,53 +841,83 @@ wss.on("connection", (ws) => {
         };
         rooms.set(code, room);
         client.roomCode = code;
-        sendJoinedRoom(client, room);
+        sendJoinedRoom(client, room, clientId);
         broadcastRoomList();
         break;
       }
-      case "join_room": {
+      case "join_room":
+      case "reconnect_room": {
         const code = String(data.roomCode || "").trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) {
           send(ws, { type: "error", message: `Room ${code} was not found.` });
           return;
         }
-        if (room.players.length >= 8 && !room.players.some((p) => p.id === clientId)) {
-          send(ws, { type: "error", message: `Room ${code} is full.` });
-          return;
-        }
-        leaveRoom(client);
+        const token = String(data.playerToken || clientId);
+        client.playerToken = token;
         const nickname = String(data.nickname || "Player").trim().slice(0, 18) || "Player";
         const avatar = sanitizeAvatar(data.avatar);
-        const existingIdx = room.players.findIndex((p) => p.id === clientId);
-        if (existingIdx >= 0) {
-          room.players[existingIdx] = { ...room.players[existingIdx], nickname, avatar };
+
+        const existingPlayer = room.players.find((p) => p.token === token || p.id === client.playerId);
+        if (!existingPlayer && room.players.length >= MAX_PLAYERS) {
+          send(ws, { type: "error", message: `Room ${code} is full (max ${MAX_PLAYERS} players).` });
+          return;
+        }
+
+        if (client.roomCode && client.roomCode !== code) {
+          const prevRoom = rooms.get(client.roomCode);
+          if (prevRoom) removePlayerFromRoom(prevRoom, client.playerId);
+        }
+
+        let assignedId;
+        if (existingPlayer) {
+          const key = `${code}:${existingPlayer.token}`;
+          if (disconnectTimers.has(key)) {
+            clearTimeout(disconnectTimers.get(key));
+            disconnectTimers.delete(key);
+          }
+          existingPlayer.nickname = nickname;
+          existingPlayer.avatar = avatar;
+          existingPlayer.isConnected = true;
+          assignedId = existingPlayer.id;
+          client.playerId = assignedId;
+          client.roomCode = code;
+          sendJoinedRoom(client, room, assignedId);
+          broadcastRoomSnapshot(room);
         } else {
+          assignedId = clientId;
+          client.playerId = assignedId;
+          const becomeAdmin = room.players.length === 0;
           room.players.push({
-            id: clientId,
+            id: assignedId,
+            token,
             nickname,
             avatar,
             score: 0,
-            isAdmin: room.players.length === 0,
+            isAdmin: becomeAdmin,
             isDrawing: false,
             hasGuessed: false,
-            isReady: true
+            isReady: true,
+            isConnected: true
           });
+          if (becomeAdmin) {
+            room.name = `${nickname}'s Room`;
+          }
+          client.roomCode = code;
+          const joinMsg = {
+            id: crypto.randomUUID(),
+            senderId: "system",
+            senderName: "Scribbles",
+            text: `${nickname} joined the room!`,
+            kind: "SYSTEM",
+            ts: Date.now()
+          };
+          room.chatHistory.push(joinMsg);
+          sendJoinedRoom(client, room, assignedId);
+          broadcastToRoom(room, { type: "chat_message", message: joinMsg }, clientId);
+          broadcastRoomSnapshot(room);
+          broadcastRoomList();
         }
-        client.roomCode = code;
-        const joinMsg = {
-          id: crypto.randomUUID(),
-          senderId: "system",
-          senderName: "Scribbles",
-          text: `${nickname} joined the room!`,
-          kind: "SYSTEM",
-          ts: Date.now()
-        };
-        room.chatHistory.push(joinMsg);
-        sendJoinedRoom(client, room);
-        broadcastToRoom(room, { type: "chat_message", message: joinMsg }, clientId);
-        broadcastRoomSnapshot(room);
-        broadcastRoomList();
         break;
       }
       case "update_profile": {
@@ -686,9 +925,13 @@ wss.on("connection", (ws) => {
         if (!room) return;
         const nickname = String(data.nickname || "Player").trim().slice(0, 18) || "Player";
         const avatar = sanitizeAvatar(data.avatar);
-        const idx = room.players.findIndex((p) => p.id === clientId);
+        const idx = room.players.findIndex((p) => p.id === client.playerId);
         if (idx >= 0) {
           room.players[idx] = { ...room.players[idx], nickname, avatar };
+          if (room.players[idx].isAdmin) {
+            room.name = `${nickname}'s Room`;
+            broadcastRoomList();
+          }
           broadcastRoomSnapshot(room);
         }
         break;
@@ -696,7 +939,7 @@ wss.on("connection", (ws) => {
       case "update_config": {
         const room = rooms.get(client.roomCode);
         if (!room) return;
-        const sender = room.players.find((p) => p.id === clientId);
+        const sender = room.players.find((p) => p.id === client.playerId);
         if (sender && sender.isAdmin && room.turnState.phase === "LOBBY") {
           const cfgIn = data.config || {};
           room.config = {
@@ -716,13 +959,13 @@ wss.on("connection", (ws) => {
         if (!room) return;
         const text = String(data.text || "").trim();
         if (!text) return;
-        handleChatOrGuess(room, clientId, text);
+        handleChatOrGuess(room, client.playerId, text);
         break;
       }
       case "start_game": {
         const room = rooms.get(client.roomCode);
         if (!room) return;
-        const sender = room.players.find((p) => p.id === clientId);
+        const sender = room.players.find((p) => p.id === client.playerId);
         if (!sender || !sender.isAdmin) return;
         if (room.players.length < 2) {
           send(ws, { type: "error", message: "At least 2 players are needed to start!" });
@@ -767,7 +1010,7 @@ wss.on("connection", (ws) => {
         const room = rooms.get(client.roomCode);
         if (!room) return;
         const word = String(data.word || "").trim();
-        if (room.turnState.phase === "CHOOSING_WORD" && room.turnState.drawerId === clientId && word) {
+        if (room.turnState.phase === "CHOOSING_WORD" && room.turnState.drawerId === client.playerId && word) {
           beginDrawingPhase(room, word);
         }
         break;
@@ -775,7 +1018,7 @@ wss.on("connection", (ws) => {
       case "stroke_start": {
         const room = rooms.get(client.roomCode);
         if (!room || !data.stroke) return;
-        if (room.turnState.drawerId === clientId && room.turnState.phase === "DRAWING") {
+        if (room.turnState.drawerId === client.playerId && room.turnState.phase === "DRAWING") {
           room.strokes.push(data.stroke);
           broadcastToRoom(room, { type: "stroke_start", stroke: data.stroke }, clientId);
         }
@@ -784,7 +1027,7 @@ wss.on("connection", (ws) => {
       case "stroke_move": {
         const room = rooms.get(client.roomCode);
         if (!room || !Array.isArray(data.points)) return;
-        if (room.turnState.drawerId === clientId && room.turnState.phase === "DRAWING") {
+        if (room.turnState.drawerId === client.playerId && room.turnState.phase === "DRAWING") {
           const s = room.strokes.find((st) => st.id === data.strokeId);
           if (s) s.points.push(...data.points);
           broadcastToRoom(
@@ -798,7 +1041,7 @@ wss.on("connection", (ws) => {
       case "stroke_end": {
         const room = rooms.get(client.roomCode);
         if (!room) return;
-        if (room.turnState.drawerId === clientId && room.turnState.phase === "DRAWING") {
+        if (room.turnState.drawerId === client.playerId && room.turnState.phase === "DRAWING") {
           broadcastToRoom(room, { type: "stroke_end", strokeId: data.strokeId }, clientId);
         }
         break;
@@ -806,7 +1049,7 @@ wss.on("connection", (ws) => {
       case "undo_stroke": {
         const room = rooms.get(client.roomCode);
         if (!room) return;
-        if (room.turnState.drawerId === clientId && room.strokes.length > 0) {
+        if (room.turnState.drawerId === client.playerId && room.strokes.length > 0) {
           const removed = room.strokes.pop();
           broadcastToRoom(room, { type: "undo_stroke", strokeId: removed.id });
         }
@@ -815,24 +1058,30 @@ wss.on("connection", (ws) => {
       case "clear_canvas": {
         const room = rooms.get(client.roomCode);
         if (!room) return;
-        if (room.turnState.drawerId === clientId) {
+        if (room.turnState.drawerId === client.playerId) {
           room.strokes = [];
           broadcastToRoom(room, { type: "clear_canvas" });
         }
         break;
       }
       case "leave_room": {
-        leaveRoom(client);
+        if (client.roomCode) {
+          const room = rooms.get(client.roomCode);
+          client.roomCode = null;
+          if (room) removePlayerFromRoom(room, client.playerId);
+        }
         break;
       }
     }
   });
 
   ws.on("close", () => {
-    leaveRoom(client);
+    handleSocketDisconnect(client);
     clients.delete(clientId);
   });
 });
+
+refreshOnlineWordPool().catch(() => {});
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Scribbles WebSocket server listening on 0.0.0.0:${PORT}`);

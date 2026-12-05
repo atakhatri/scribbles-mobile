@@ -72,9 +72,11 @@ import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.model.ChatMessage
 import com.example.model.ChatMessageKind
+import com.example.model.ConnectionStatus
 import com.example.model.DrawPoint
 import com.example.model.GamePhase
 import com.example.model.Player
+import com.example.ui.theme.LilacPop
 import com.example.ui.components.ArcadeButton
 import com.example.ui.components.AvatarGraphic
 import com.example.ui.components.ConfettiBurstOverlay
@@ -259,6 +261,24 @@ fun InGameScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (state.connectionStatus == ConnectionStatus.RECONNECTING) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = extra.badgeAdminBg,
+                            contentColor = extra.badgeAdminFg,
+                            border = BorderStroke(1.dp, extra.inkBorder),
+                        ) {
+                            Text(
+                                text = "Connection hiccup — reconnecting automatically...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.badgeAdminFg,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
                         }
                     }
 
@@ -453,13 +473,14 @@ fun InGameScreen(
                 )
                 Spacer(Modifier.height(14.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    turn.wordChoices.forEachIndexed { idx, word ->
-                        val btnColor = when (idx % 3) {
+                    turn.wordChoices.take(4).forEachIndexed { idx, word ->
+                        val btnColor = when (idx % 4) {
                             0 -> SplashOrange
                             1 -> PopTeal
-                            else -> PopCoral
+                            2 -> PopCoral
+                            else -> LilacPop
                         }
-                        val txtColor = if (idx % 3 == 0) InkOutline else Color.White
+                        val txtColor = if (idx % 4 == 0) InkOutline else Color.White
                         ArcadeButton(
                             onClick = { onChooseWord(word) },
                             containerColor = btnColor,
@@ -468,7 +489,12 @@ fun InGameScreen(
                                 .fillMaxWidth()
                                 .testTag("word_choice_$idx"),
                         ) {
-                            Text(word.uppercase(), style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                text = word.uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -635,6 +661,9 @@ private fun ScoreboardSheetContent(
                             ) {
                                 if (player.isAdmin) {
                                     RoleBadgePill("admin", extra.badgeAdminBg, extra.badgeAdminFg)
+                                }
+                                if (!player.isConnected) {
+                                    RoleBadgePill("reconnecting", extra.badgeAdminBg, extra.badgeAdminFg)
                                 }
                                 if (player.isDrawing) {
                                     RoleBadgePill("drawing", extra.badgeDrawingBg, extra.badgeDrawingFg)

@@ -9,6 +9,7 @@ import com.example.BuildConfig
 import com.example.audio.SoundEffect
 import com.example.audio.SoundManager
 import com.example.audio.SoundTrack
+import com.example.data.WordBank
 import com.example.model.AppScreen
 import com.example.model.AvatarConfig
 import com.example.model.ChatMessage
@@ -24,6 +25,8 @@ import com.example.model.TurnState
 import com.example.network.LocalWebSocketHost
 import com.example.network.WebSocketGameClient
 import com.example.network.WsServerEvent
+import com.example.update.AppUpdater
+import com.example.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +59,8 @@ data class ScribblesUiState(
     val chatMessages: List<ChatMessage> = emptyList(),
     val errorBanner: String? = null,
     val celebrationNonce: Int = 0,
+    val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle,
+    val updateDownloadNotice: String? = null,
 ) {
     val you: Player?
         get() = players.find { it.id == yourPlayerId }
@@ -84,6 +89,11 @@ data class ScribblesUiState(
 class ScribblesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("scribbles_prefs", Context.MODE_PRIVATE)
+    private val playerToken: String = prefs.getString("player_token", null)
+        ?: UUID.randomUUID().toString().also {
+            prefs.edit().putString("player_token", it).apply()
+        }
+
     private val soundManager = SoundManager(application)
     private var localHost: LocalWebSocketHost? = null
     private val wsClient = WebSocketGameClient()
@@ -95,6 +105,24 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
     private val pendingMoveBuffer = mutableListOf<DrawPoint>()
 
     init {
+        wsClient.setOnReconnected {
+            val state = _uiState.value
+            if (state.currentScreen != AppScreen.HOME && state.roomCode.isNotBlank()) {
+                wsClient.reconnectRoom(
+                    roomCode = state.roomCode,
+                    nickname = state.nickname.trim().ifEmpty { "DoodleAce" },
+                    avatar = state.avatar,
+                    playerToken = playerToken,
+                )
+            } else {
+                wsClient.requestRooms()
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            WordBank.refreshOnlineTrendsBlocking()
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             val configuredRenderUrl = BuildConfig.SCRIBBLES_WS_URL.trim()
             val targetUrl = if (configuredRenderUrl.startsWith("ws://") || configuredRenderUrl.startsWith("wss://")) {
@@ -169,7 +197,11 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update { it.copy(activeRooms = event.rooms) }
             }
             is WsServerEvent.JoinedRoom -> {
-                soundManager.playEffect(SoundEffect.JOIN_ROOM)
+                val alreadyInThisRoom = _uiState.value.currentScreen != AppScreen.HOME &&
+                    _uiState.value.roomCode == event.roomCode
+                if (!alreadyInThisRoom) {
+                    soundManager.playEffect(SoundEffect.JOIN_ROOM)
+                }
                 val dest = screenForPhase(event.turnState.phase)
                 updateBgmForScreen(dest)
                 _uiState.update {
@@ -335,6 +367,47 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
         if (!next) soundManager.playEffect(SoundEffect.CLICK)
     }
 
+    fun checkForUpdates() {
+        soundManager.playEffect(SoundEffect.CLICK)
+        _uiState.update {
+            it.copy(
+                updateCheckResult = UpdateCheckResult.Checking,
+                updateDownloadNotice = null,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = AppUpdater.checkForUpdateBlocking()
+            _uiState.update { it.copy(updateCheckResult = result) }
+        }
+    }
+
+    fun downloadUpdate(info: UpdateCheckResult.UpdateAvailable) {
+        soundManager.playEffect(SoundEffect.CLICK)
+        val started = AppUpdater.startApkDownload(getApplication(), info)
+        _uiState.update {
+            it.copy(
+                updateDownloadNotice = if (started) {
+                    if (info.isDirectApk) {
+                        "Downloading Scribbles v${info.versionName}. Check your notifications to install."
+                    } else {
+                        "Opening release page in browser..."
+                    }
+                } else {
+                    "Could not start download. Check your connection."
+                }
+            )
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update {
+            it.copy(
+                updateCheckResult = UpdateCheckResult.Idle,
+                updateDownloadNotice = null,
+            )
+        }
+    }
+
     fun refreshRooms() {
         soundManager.playEffect(SoundEffect.CLICK)
         val url = _uiState.value.activeWsUrl
@@ -352,7 +425,7 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
         val roomName = "$nick's Room"
         val url = _uiState.value.activeWsUrl
         wsClient.connect(url) {
-            wsClient.createRoom(nick, _uiState.value.avatar, roomName, _uiState.value.roomConfig)
+            wsClient.createRoom(nick, _uiState.value.avatar, roomName, _uiState.value.roomConfig, playerToken)
         }
     }
 
@@ -372,7 +445,7 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
         saveProfilePrefs(nick, _uiState.value.avatar)
         val targetWs = overrideWs ?: _uiState.value.activeWsUrl
         wsClient.connect(targetWs) {
-            wsClient.joinRoom(code, nick, _uiState.value.avatar)
+            wsClient.joinRoom(code, nick, _uiState.value.avatar, playerToken)
         }
     }
 
@@ -385,7 +458,7 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
                 val nick = _uiState.value.nickname.trim().ifEmpty { "DoodleAce" }
                 val targetWs = wsParam?.takeIf { it.startsWith("ws") } ?: _uiState.value.activeWsUrl
                 wsClient.connect(targetWs) {
-                    wsClient.joinRoom(code, nick, _uiState.value.avatar)
+                    wsClient.joinRoom(code, nick, _uiState.value.avatar, playerToken)
                 }
             }
         }
@@ -404,10 +477,14 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateRoomConfig(config: RoomConfig) {
         soundManager.playEffect(SoundEffect.CLICK)
         val clamped = config.copy(
+            totalRounds = config.totalRounds.coerceIn(
+                RoomConfig.MIN_ROUNDS,
+                RoomConfig.MAX_ROUNDS,
+            ),
             turnDurationSec = config.turnDurationSec.coerceIn(
                 RoomConfig.MIN_TURN_SECONDS,
                 RoomConfig.MAX_TURN_SECONDS,
-            )
+            ),
         )
         _uiState.update { it.copy(roomConfig = clamped) }
         wsClient.updateConfig(clamped)
@@ -531,6 +608,19 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun onAppResumed() {
         soundManager.resumeTrack()
+        wsClient.ensureConnected {
+            val state = _uiState.value
+            if (state.currentScreen != AppScreen.HOME && state.roomCode.isNotBlank()) {
+                wsClient.reconnectRoom(
+                    roomCode = state.roomCode,
+                    nickname = state.nickname.trim().ifEmpty { "DoodleAce" },
+                    avatar = state.avatar,
+                    playerToken = playerToken,
+                )
+            } else {
+                wsClient.requestRooms()
+            }
+        }
     }
 
     override fun onCleared() {

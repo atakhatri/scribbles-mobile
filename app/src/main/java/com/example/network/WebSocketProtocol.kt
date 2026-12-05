@@ -76,6 +76,7 @@ object WebSocketProtocol {
         put("isDrawing", p.isDrawing)
         put("hasGuessed", p.hasGuessed)
         put("isReady", p.isReady)
+        put("isConnected", p.isConnected)
     }
 
     fun playerFromJson(obj: JSONObject): Player = Player(
@@ -87,6 +88,7 @@ object WebSocketProtocol {
         isDrawing = obj.optBoolean("isDrawing", false),
         hasGuessed = obj.optBoolean("hasGuessed", false),
         isReady = obj.optBoolean("isReady", true),
+        isConnected = obj.optBoolean("isConnected", true),
     )
 
     fun strokeToJson(s: DrawStroke): JSONObject = JSONObject().apply {
@@ -216,7 +218,7 @@ object WebSocketProtocol {
                                 name = r.optString("name"),
                                 hostName = r.optString("hostName"),
                                 playerCount = r.optInt("playerCount", 1),
-                                maxPlayers = r.optInt("maxPlayers", 8),
+                                maxPlayers = r.optInt("maxPlayers", RoomConfig.MAX_PLAYERS),
                                 status = r.optString("status", "In Lobby"),
                                 wsUrl = r.optString("wsUrl", ""),
                             )
