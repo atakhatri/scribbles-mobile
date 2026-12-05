@@ -26,14 +26,17 @@ import com.example.model.TurnState
 import com.example.network.LocalWebSocketHost
 import com.example.network.WebSocketGameClient
 import com.example.network.WsServerEvent
+import com.example.update.ApkDownloadState
 import com.example.update.AppUpdater
 import com.example.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class ScribblesUiState(
@@ -61,7 +64,7 @@ data class ScribblesUiState(
     val errorBanner: String? = null,
     val celebrationNonce: Int = 0,
     val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle,
-    val updateDownloadNotice: String? = null,
+    val apkDownloadState: ApkDownloadState = ApkDownloadState.Idle,
 ) {
     val you: Player?
         get() = players.find { it.id == yourPlayerId }
@@ -104,6 +107,7 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var currentLocalStrokeId: String? = null
     private val pendingMoveBuffer = mutableListOf<DrawPoint>()
+    private var apkDownloadJob: Job? = null
 
     init {
         wsClient.setOnReconnected {
@@ -368,7 +372,7 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 updateCheckResult = UpdateCheckResult.Checking,
-                updateDownloadNotice = null,
+                apkDownloadState = ApkDownloadState.Idle,
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -379,27 +383,58 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun downloadUpdate(info: UpdateCheckResult.UpdateAvailable) {
         soundManager.playEffect(SoundEffect.CLICK)
-        val started = AppUpdater.startApkDownload(getApplication(), info)
+        if (!info.isDirectApk) {
+            AppUpdater.openReleasePage(getApplication(), info.apkUrl)
+            return
+        }
+        apkDownloadJob?.cancel()
         _uiState.update {
             it.copy(
-                updateDownloadNotice = if (started) {
-                    if (info.isDirectApk) {
-                        "Downloading Scribbles v${info.versionName}. Check your notifications to install."
-                    } else {
-                        "Opening release page in browser..."
-                    }
-                } else {
-                    "Could not start download. Check your connection."
-                }
+                apkDownloadState = ApkDownloadState.Downloading(
+                    versionName = info.versionName,
+                    progress = 0f,
+                    downloadedBytes = 0L,
+                    totalBytes = -1L,
+                )
             )
+        }
+        apkDownloadJob = viewModelScope.launch(Dispatchers.IO) {
+            val finalState = AppUpdater.downloadApkToCache(getApplication(), info) { progressState ->
+                _uiState.update { it.copy(apkDownloadState = progressState) }
+            }
+            _uiState.update { it.copy(apkDownloadState = finalState) }
+            if (finalState is ApkDownloadState.ReadyToInstall && !finalState.needsUnknownSourcesPermission) {
+                withContext(Dispatchers.Main) {
+                    AppUpdater.launchApkInstall(getApplication(), finalState.apkFile)
+                }
+            }
         }
     }
 
+    fun installDownloadedApk() {
+        soundManager.playEffect(SoundEffect.CLICK)
+        val ready = _uiState.value.apkDownloadState as? ApkDownloadState.ReadyToInstall ?: return
+        val needsPerm = !AppUpdater.canInstallPackages(getApplication())
+        _uiState.update {
+            it.copy(apkDownloadState = ready.copy(needsUnknownSourcesPermission = needsPerm))
+        }
+        AppUpdater.launchApkInstall(getApplication(), ready.apkFile)
+    }
+
+    fun cancelUpdateDownload() {
+        soundManager.playEffect(SoundEffect.CLICK)
+        apkDownloadJob?.cancel()
+        apkDownloadJob = null
+        _uiState.update { it.copy(apkDownloadState = ApkDownloadState.Idle) }
+    }
+
     fun dismissUpdateDialog() {
+        apkDownloadJob?.cancel()
+        apkDownloadJob = null
         _uiState.update {
             it.copy(
                 updateCheckResult = UpdateCheckResult.Idle,
-                updateDownloadNotice = null,
+                apkDownloadState = ApkDownloadState.Idle,
             )
         }
     }
@@ -604,6 +639,13 @@ class ScribblesViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun onAppResumed() {
         soundManager.resumeTrack()
+        val ready = _uiState.value.apkDownloadState as? ApkDownloadState.ReadyToInstall
+        if (ready != null && ready.needsUnknownSourcesPermission && AppUpdater.canInstallPackages(getApplication())) {
+            _uiState.update {
+                it.copy(apkDownloadState = ready.copy(needsUnknownSourcesPermission = false))
+            }
+            AppUpdater.launchApkInstall(getApplication(), ready.apkFile)
+        }
         wsClient.ensureConnected {
             val state = _uiState.value
             if (state.currentScreen != AppScreen.HOME && state.roomCode.isNotBlank()) {
