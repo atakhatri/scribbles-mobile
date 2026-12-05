@@ -28,6 +28,7 @@ enum class ConnectionStatus {
     DISCONNECTED,
     CONNECTING,
     CONNECTED,
+    RECONNECTING,
     ERROR,
 }
 
@@ -67,6 +68,7 @@ data class Player(
     val isDrawing: Boolean = false,
     val hasGuessed: Boolean = false,
     val isReady: Boolean = true,
+    val isConnected: Boolean = true,
 )
 
 data class DrawPoint(
@@ -97,7 +99,7 @@ data class RoomSummary(
     val name: String,
     val hostName: String,
     val playerCount: Int,
-    val maxPlayers: Int = 8,
+    val maxPlayers: Int = 10,
     val status: String = "In Lobby",
     val wsUrl: String = "",
 )
@@ -107,6 +109,9 @@ data class RoomConfig(
     val turnDurationSec: Int = 120,
 ) {
     companion object {
+        const val MAX_PLAYERS = 10
+        const val MIN_ROUNDS = 1
+        const val MAX_ROUNDS = 10
         const val MIN_TURN_SECONDS = 120
         const val MAX_TURN_SECONDS = 180
         const val WORD_CHOICE_SECONDS = 30

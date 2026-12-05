@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -39,7 +40,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,10 +67,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AvatarConfig
 import com.example.model.ChatMessageKind
+import com.example.model.ConnectionStatus
 import com.example.model.RoomConfig
 import com.example.ui.components.ArcadeButton
 import com.example.ui.components.AvatarBuilderDialog
 import com.example.ui.components.AvatarGraphic
+import com.example.ui.components.DialRotator
 import com.example.ui.components.GameBackground
 import com.example.ui.components.GameCard
 import com.example.ui.components.RoleBadgePill
@@ -120,7 +123,7 @@ fun LobbyScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 720.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Top Lobby Bar
                 Row(
@@ -152,10 +155,19 @@ fun LobbyScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val connLabel = if (state.connectionStatus == ConnectionStatus.RECONNECTING) {
+                                "Reconnecting..."
+                            } else {
+                                "${state.players.size}/${RoomConfig.MAX_PLAYERS} players"
+                            }
                             Text(
-                                text = "${state.players.size} connected",
+                                text = connLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (state.connectionStatus == ConnectionStatus.RECONNECTING) {
+                                    SplashOrange
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         }
                     }
@@ -189,238 +201,335 @@ fun LobbyScreen(
                     }
                 }
 
-                // Room Code & Invite Strip
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(2.dp, extra.inkBorder),
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    // Room Code & Invite Strip
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(2.dp, extra.inkBorder),
                     ) {
-                        Column {
-                            Text(
-                                text = "ROOM CODE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = state.roomCode,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = SplashOrange,
-                            )
-                            if (copiedBanner) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
                                 Text(
-                                    text = "Invite copied!",
+                                    text = "ROOM CODE",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MintWin,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Surface(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Scribbles Invite", state.buildInviteLink()))
-                                    copiedBanner = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                border = BorderStroke(1.5.dp, extra.inkBorder),
-                                modifier = Modifier.testTag("copy_invite_button"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.ContentCopy,
-                                        contentDescription = stringResource(R.string.cd_copy_code),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text("Copy", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(
-                                            Intent.EXTRA_TEXT,
-                                            "Join my Scribbles game! Room code: ${state.roomCode}\nInvite link: ${state.buildInviteLink()}"
-                                        )
-                                    }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Invite friends to Scribbles"))
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = PopTeal,
-                                contentColor = Color.White,
-                                border = BorderStroke(1.5.dp, extra.inkBorder),
-                                modifier = Modifier.testTag("share_invite_button"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Share,
-                                        contentDescription = stringResource(R.string.cd_share_invite),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text("Invite", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Connected Players + Match Settings (Rounds & 120-180s Turn Timer)
-                GameCard(contentPadding = PaddingValues(12.dp)) {
-                    Text(
-                        text = "Players in Room",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        state.players.forEach { player ->
-                            val isYou = player.id == state.yourPlayerId
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                border = BorderStroke(1.5.dp, if (isYou) SplashOrange else extra.inkBorder),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    AvatarGraphic(avatar = player.avatar, size = 48.dp)
-                                    Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = state.roomCode,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = SplashOrange,
+                                )
+                                if (copiedBanner) {
                                     Text(
-                                        text = player.nickname,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
+                                        text = "Invite copied!",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MintWin,
                                     )
-                                    Spacer(Modifier.height(4.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (player.isAdmin) {
-                                            RoleBadgePill("admin", extra.badgeAdminBg, extra.badgeAdminFg)
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Scribbles Invite", state.buildInviteLink()))
+                                        copiedBanner = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    border = BorderStroke(1.5.dp, extra.inkBorder),
+                                    modifier = Modifier.testTag("copy_invite_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.ContentCopy,
+                                            contentDescription = stringResource(R.string.cd_copy_code),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text("Copy", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(
+                                                Intent.EXTRA_TEXT,
+                                                "Join my Scribbles game! Room code: ${state.roomCode}\nInvite link: ${state.buildInviteLink()}"
+                                            )
                                         }
-                                        if (isYou) {
-                                            RoleBadgePill("you", extra.badgeYouBg, extra.badgeYouFg)
-                                        } else {
-                                            RoleBadgePill("ready", extra.badgeReadyBg, extra.badgeReadyFg)
-                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Invite friends to Scribbles"))
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = PopTeal,
+                                    contentColor = Color.White,
+                                    border = BorderStroke(1.5.dp, extra.inkBorder),
+                                    modifier = Modifier.testTag("share_invite_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Share,
+                                            contentDescription = stringResource(R.string.cd_share_invite),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text("Invite", style = MaterialTheme.typography.labelMedium, color = Color.White)
                                     }
                                 }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-
-                    // Match Rules & Timer (Admin edits, others view live settings)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Connected Players Card (max 10 players)
+                    GameCard(contentPadding = PaddingValues(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Rounds:",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                listOf(2, 3, 5).forEach { r ->
-                                    val picked = state.roomConfig.totalRounds == r
-                                    Surface(
-                                        onClick = {
-                                            if (state.isYouAdmin) {
-                                                onUpdateConfig(state.roomConfig.copy(totalRounds = r))
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (picked) SplashOrange else MaterialTheme.colorScheme.surfaceVariant,
-                                        contentColor = if (picked) InkOutline else MaterialTheme.colorScheme.onSurface,
-                                        border = BorderStroke(1.dp, extra.inkBorder),
+                            Text(
+                                text = "Players in Room",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            RoleBadgePill(
+                                label = "${state.players.size}/${RoomConfig.MAX_PLAYERS}",
+                                bgColor = extra.badgeDrawingBg,
+                                fgColor = extra.badgeDrawingFg,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            state.players.forEach { player ->
+                                val isYou = player.id == state.yourPlayerId
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    border = BorderStroke(1.5.dp, if (isYou) SplashOrange else extra.inkBorder),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
+                                        AvatarGraphic(avatar = player.avatar, size = 44.dp)
+                                        Spacer(Modifier.height(5.dp))
                                         Text(
-                                            text = "$r",
+                                            text = player.nickname,
                                             style = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
                                         )
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (player.isAdmin) {
+                                                RoleBadgePill("admin", extra.badgeAdminBg, extra.badgeAdminFg)
+                                            }
+                                            if (!player.isConnected) {
+                                                RoleBadgePill("offline", extra.badgeAdminBg, extra.badgeAdminFg)
+                                            } else if (isYou) {
+                                                RoleBadgePill("you", extra.badgeYouBg, extra.badgeYouFg)
+                                            } else if (!player.isAdmin) {
+                                                RoleBadgePill("ready", extra.badgeReadyBg, extra.badgeReadyFg)
+                                            }
+                                        }
                                     }
                                 }
                             }
+                        }
+                    }
 
+                    // Separate Room Settings Card with Dial Rotators (Rounds 1-10, Turn Timer 120-180s)
+                    GameCard(contentPadding = PaddingValues(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Tune,
+                                contentDescription = null,
+                                tint = SplashOrange,
+                                modifier = Modifier.size(18.dp),
+                            )
                             Text(
-                                text = "Word pick: ${RoomConfig.WORD_CHOICE_SECONDS}s",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "Room Settings",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            DialRotator(
+                                label = "Rounds",
+                                value = state.roomConfig.totalRounds,
+                                minValue = RoomConfig.MIN_ROUNDS,
+                                maxValue = RoomConfig.MAX_ROUNDS,
+                                step = 1,
+                                accentColor = SplashOrange,
+                                enabled = state.isYouAdmin,
+                                onValueChange = { nextRounds ->
+                                    onUpdateConfig(state.roomConfig.copy(totalRounds = nextRounds))
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTagPrefix = "rounds_dial",
+                            )
+                            DialRotator(
+                                label = "Turn Timer",
+                                value = state.roomConfig.turnDurationSec,
+                                minValue = RoomConfig.MIN_TURN_SECONDS,
+                                maxValue = RoomConfig.MAX_TURN_SECONDS,
+                                step = 5,
+                                valueSuffix = "s",
+                                accentColor = PopTeal,
+                                enabled = state.isYouAdmin,
+                                onValueChange = { nextSec ->
+                                    onUpdateConfig(state.roomConfig.copy(turnDurationSec = nextSec))
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTagPrefix = "timer_dial",
+                            )
+                        }
+                    }
+
+                    // Lobby Chat Card
+                    GameCard(contentPadding = PaddingValues(12.dp)) {
+                        Text(
+                            text = "Lobby Chat",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(6.dp))
+
+                        LazyColumn(
+                            state = chatListState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 185.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(state.chatMessages, key = { it.id }) { msg ->
+                                val isSystem = msg.kind == ChatMessageKind.SYSTEM
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (!isSystem && msg.senderAvatar != null) {
+                                        AvatarGraphic(avatar = msg.senderAvatar, size = 24.dp, borderWidth = 1.dp)
+                                    }
+                                    Text(
+                                        text = if (isSystem) msg.text else "${msg.senderName}: ${msg.text}",
+                                        style = if (isSystem) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
+                                        color = if (isSystem) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                Icons.Filled.Timer,
-                                contentDescription = null,
-                                tint = SplashOrange,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Turn Timer:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            listOf(120, 135, 150, 165, 180).forEach { sec ->
-                                val picked = state.roomConfig.turnDurationSec == sec
+                            listOf("Ready!", "Let's go!", "Wait 1 min", "Hello!").forEach { quick ->
                                 Surface(
-                                    onClick = {
-                                        if (state.isYouAdmin) {
-                                            onUpdateConfig(state.roomConfig.copy(turnDurationSec = sec))
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (picked) PopTeal else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (picked) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    border = BorderStroke(1.dp, extra.inkBorder),
-                                    modifier = Modifier.testTag("timer_chip_$sec"),
+                                    onClick = { onSendChat(quick) },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                 ) {
                                     Text(
-                                        text = "${sec}s",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                        ),
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        text = quick,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = chatDraft,
+                                onValueChange = { chatDraft = it },
+                                placeholder = { Text("Coordinate with friends...") },
+                                singleLine = true,
+                                colors = scribblesTextFieldColors(),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = {
+                                    if (chatDraft.isNotBlank()) {
+                                        onSendChat(chatDraft)
+                                        chatDraft = ""
+                                    }
+                                }),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("lobby_chat_input"),
+                            )
+                            Surface(
+                                onClick = {
+                                    if (chatDraft.isNotBlank()) {
+                                        onSendChat(chatDraft)
+                                        chatDraft = ""
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = SplashOrange,
+                                contentColor = InkOutline,
+                                border = BorderStroke(2.dp, extra.inkBorder),
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .testTag("lobby_chat_send_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = stringResource(R.string.cd_send_message),
+                                        tint = InkOutline,
                                     )
                                 }
                             }
@@ -428,123 +537,7 @@ fun LobbyScreen(
                     }
                 }
 
-                // Lobby Chat
-                GameCard(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(12.dp),
-                ) {
-                    Text(
-                        text = "Lobby Chat",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(6.dp))
-
-                    LazyColumn(
-                        state = chatListState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(state.chatMessages, key = { it.id }) { msg ->
-                            val isSystem = msg.kind == ChatMessageKind.SYSTEM
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (!isSystem && msg.senderAvatar != null) {
-                                    AvatarGraphic(avatar = msg.senderAvatar, size = 24.dp, borderWidth = 1.dp)
-                                }
-                                Text(
-                                    text = if (isSystem) msg.text else "${msg.senderName}: ${msg.text}",
-                                    style = if (isSystem) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
-                                    color = if (isSystem) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf("Ready!", "Let's go!", "Wait 1 min", "Hello!").forEach { quick ->
-                            Surface(
-                                onClick = { onSendChat(quick) },
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            ) {
-                                Text(
-                                    text = quick,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = chatDraft,
-                            onValueChange = { chatDraft = it },
-                            placeholder = { Text("Coordinate with friends...") },
-                            singleLine = true,
-                            colors = scribblesTextFieldColors(),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = {
-                                if (chatDraft.isNotBlank()) {
-                                    onSendChat(chatDraft)
-                                    chatDraft = ""
-                                }
-                            }),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("lobby_chat_input"),
-                        )
-                        Surface(
-                            onClick = {
-                                if (chatDraft.isNotBlank()) {
-                                    onSendChat(chatDraft)
-                                    chatDraft = ""
-                                }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = SplashOrange,
-                            contentColor = InkOutline,
-                            border = BorderStroke(2.dp, extra.inkBorder),
-                            modifier = Modifier
-                                .size(50.dp)
-                                .testTag("lobby_chat_send_button"),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = stringResource(R.string.cd_send_message),
-                                    tint = InkOutline,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Start Game CTA
+                // Start Game CTA pinned at bottom
                 ArcadeButton(
                     onClick = onStartGame,
                     enabled = state.isYouAdmin && state.players.size >= 2,

@@ -37,6 +37,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class LocalWebSocketHost {
 
+    companion object {
+        private const val RECONNECT_GRACE_MS = 45_000L
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -53,6 +57,8 @@ class LocalWebSocketHost {
         val socket: Socket,
         val output: OutputStream,
         var roomCode: String? = null,
+        var playerToken: String = id,
+        var playerId: String = id,
     ) {
         fun send(json: JSONObject) {
             sendTextFrame(json.toString())
@@ -106,6 +112,8 @@ class LocalWebSocketHost {
     ) {
         val lock = Any()
         val players = mutableListOf<Player>()
+        val playerTokens = mutableMapOf<String, String>() // token -> playerId
+        val disconnectTimers = ConcurrentHashMap<String, Job>() // token -> grace timeout job
         val strokes = mutableListOf<DrawStroke>()
         val chatHistory = mutableListOf<ChatMessage>()
         val usedWords = mutableSetOf<String>()
@@ -123,6 +131,10 @@ class LocalWebSocketHost {
         boundPort = ss.localPort
         running = true
 
+        scope.launch {
+            WordBank.refreshOnlineTrendsBlocking()
+        }
+
         acceptJob = scope.launch {
             while (running && !ss.isClosed) {
                 val socket = runCatching { ss.accept() }.getOrNull() ?: break
@@ -135,7 +147,10 @@ class LocalWebSocketHost {
     fun stop() {
         running = false
         acceptJob?.cancel()
-        rooms.values.forEach { it.turnJob?.cancel() }
+        rooms.values.forEach { r ->
+            r.turnJob?.cancel()
+            r.disconnectTimers.values.forEach { it.cancel() }
+        }
         clients.values.forEach { runCatching { it.socket.close() } }
         clients.clear()
         runCatching { serverSocket?.close() }
@@ -219,7 +234,7 @@ class LocalWebSocketHost {
             }
         }
         clients.remove(clientId)?.let { conn ->
-            conn.roomCode?.let { leaveRoom(conn, it) }
+            handleSocketDisconnect(conn)
         }
         runCatching { socket.close() }
     }
@@ -243,30 +258,39 @@ class LocalWebSocketHost {
         when (json.optString("type")) {
             "list_rooms" -> sendRoomList(conn)
             "create_room" -> {
-                conn.roomCode?.let { leaveRoom(conn, it) }
-                val nickname = json.optString("nickname", "Player").trim().ifEmpty { "Player" }
+                conn.roomCode?.let { prev -> leaveRoomImmediate(conn.playerId, prev) }
+                val token = json.optString("playerToken").trim().ifEmpty { conn.id }
+                conn.playerToken = token
+                conn.playerId = conn.id
+                val nickname = json.optString("nickname", "Player").trim().take(18).ifEmpty { "Player" }
                 val avatar = WebSocketProtocol.avatarFromJson(json.optJSONObject("avatar"))
-                val roomName = json.optString("roomName", "$nickname's Room").trim().ifEmpty { "$nickname's Room" }
+                val roomName = "$nickname's Room"
                 val parsedCfg = WebSocketProtocol.configFromJson(json.optJSONObject("config"))
                 val config = parsedCfg.copy(
+                    totalRounds = parsedCfg.totalRounds.coerceIn(
+                        RoomConfig.MIN_ROUNDS,
+                        RoomConfig.MAX_ROUNDS,
+                    ),
                     turnDurationSec = parsedCfg.turnDurationSec.coerceIn(
                         RoomConfig.MIN_TURN_SECONDS,
                         RoomConfig.MAX_TURN_SECONDS,
-                    )
+                    ),
                 )
                 val code = generateRoomCode()
                 val room = HostedRoom(code, roomName, config)
 
                 room.players.add(
                     Player(
-                        id = conn.id,
+                        id = conn.playerId,
                         nickname = nickname,
                         avatar = avatar,
                         score = 0,
                         isAdmin = true,
                         isReady = true,
+                        isConnected = true,
                     )
                 )
+                room.playerTokens[token] = conn.playerId
                 room.chatHistory.add(
                     ChatMessage(
                         senderId = "system",
@@ -280,7 +304,7 @@ class LocalWebSocketHost {
                 sendJoinedRoom(conn, room)
                 broadcastRoomList()
             }
-            "join_room" -> {
+            "join_room", "reconnect_room" -> {
                 val code = json.optString("roomCode").trim().uppercase()
                 val room = rooms[code]
                 if (room == null) {
@@ -290,50 +314,91 @@ class LocalWebSocketHost {
                     })
                     return
                 }
-                val nickname = json.optString("nickname", "Player").trim().ifEmpty { "Player" }
+                val token = json.optString("playerToken").trim().ifEmpty { conn.id }
+                conn.playerToken = token
+                val nickname = json.optString("nickname", "Player").trim().take(18).ifEmpty { "Player" }
                 val avatar = WebSocketProtocol.avatarFromJson(json.optJSONObject("avatar"))
 
                 synchronized(room.lock) {
-                    val existing = room.players.indexOfFirst { it.id == conn.id }
-                    if (existing >= 0) {
-                        room.players[existing] = room.players[existing].copy(nickname = nickname, avatar = avatar)
+                    val matchedPlayerId = room.playerTokens[token]
+                    val existingIdx = room.players.indexOfFirst {
+                        it.id == matchedPlayerId || it.id == conn.playerId
+                    }
+
+                    if (existingIdx < 0 && room.players.size >= RoomConfig.MAX_PLAYERS) {
+                        conn.send(JSONObject().apply {
+                            put("type", "error")
+                            put("message", "Room $code is full (max ${RoomConfig.MAX_PLAYERS} players).")
+                        })
+                        return
+                    }
+
+                    if (conn.roomCode != null && conn.roomCode != code) {
+                        leaveRoomImmediate(conn.playerId, conn.roomCode!!)
+                    }
+
+                    if (existingIdx >= 0) {
+                        room.disconnectTimers.remove(token)?.cancel()
+                        val existing = room.players[existingIdx]
+                        room.players[existingIdx] = existing.copy(
+                            nickname = nickname,
+                            avatar = avatar,
+                            isConnected = true,
+                        )
+                        conn.playerId = existing.id
+                        room.playerTokens[token] = existing.id
+                        conn.roomCode = code
+                        sendJoinedRoom(conn, room)
+                        broadcastRoomSnapshot(room)
                     } else {
+                        conn.playerId = conn.id
+                        val becomeAdmin = room.players.isEmpty()
                         room.players.add(
                             Player(
-                                id = conn.id,
+                                id = conn.playerId,
                                 nickname = nickname,
                                 avatar = avatar,
                                 score = 0,
-                                isAdmin = room.players.isEmpty(),
+                                isAdmin = becomeAdmin,
                                 isReady = true,
+                                isConnected = true,
                             )
                         )
+                        if (becomeAdmin) {
+                            room.name = "$nickname's Room"
+                        }
+                        room.playerTokens[token] = conn.playerId
+                        conn.roomCode = code
+                        val joinMsg = ChatMessage(
+                            senderId = "system",
+                            senderName = "Scribbles",
+                            text = "$nickname joined the room!",
+                            kind = ChatMessageKind.SYSTEM,
+                        )
+                        room.chatHistory.add(joinMsg)
+                        sendJoinedRoom(conn, room)
+                        broadcastToRoom(room, JSONObject().apply {
+                            put("type", "chat_message")
+                            put("message", WebSocketProtocol.chatToJson(joinMsg))
+                        }, excludePlayerId = conn.playerId)
+                        broadcastRoomSnapshot(room)
+                        broadcastRoomList()
                     }
-                    conn.roomCode = code
-                    val joinMsg = ChatMessage(
-                        senderId = "system",
-                        senderName = "Scribbles",
-                        text = "$nickname joined the room!",
-                        kind = ChatMessageKind.SYSTEM,
-                    )
-                    room.chatHistory.add(joinMsg)
-                    sendJoinedRoom(conn, room)
-                    broadcastToRoom(room, JSONObject().apply {
-                        put("type", "chat_message")
-                        put("message", WebSocketProtocol.chatToJson(joinMsg))
-                    }, excludeId = conn.id)
-                    broadcastRoomSnapshot(room)
-                    broadcastRoomList()
                 }
             }
             "update_profile" -> {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
-                val nickname = json.optString("nickname", "Player").trim().ifEmpty { "Player" }
+                val nickname = json.optString("nickname", "Player").trim().take(18).ifEmpty { "Player" }
                 val avatar = WebSocketProtocol.avatarFromJson(json.optJSONObject("avatar"))
                 synchronized(room.lock) {
-                    val idx = room.players.indexOfFirst { it.id == conn.id }
+                    val idx = room.players.indexOfFirst { it.id == conn.playerId }
                     if (idx >= 0) {
-                        room.players[idx] = room.players[idx].copy(nickname = nickname, avatar = avatar)
+                        val updated = room.players[idx].copy(nickname = nickname, avatar = avatar)
+                        room.players[idx] = updated
+                        if (updated.isAdmin) {
+                            room.name = "$nickname's Room"
+                            broadcastRoomList()
+                        }
                         broadcastRoomSnapshot(room)
                     }
                 }
@@ -342,13 +407,17 @@ class LocalWebSocketHost {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
                 val parsed = WebSocketProtocol.configFromJson(json.optJSONObject("config"))
                 val newConfig = parsed.copy(
+                    totalRounds = parsed.totalRounds.coerceIn(
+                        RoomConfig.MIN_ROUNDS,
+                        RoomConfig.MAX_ROUNDS,
+                    ),
                     turnDurationSec = parsed.turnDurationSec.coerceIn(
                         RoomConfig.MIN_TURN_SECONDS,
                         RoomConfig.MAX_TURN_SECONDS,
-                    )
+                    ),
                 )
                 synchronized(room.lock) {
-                    val sender = room.players.find { it.id == conn.id }
+                    val sender = room.players.find { it.id == conn.playerId }
                     if (sender?.isAdmin == true && room.turnState.phase == GamePhase.LOBBY) {
                         room.config = newConfig
                         room.turnState = room.turnState.copy(
@@ -365,12 +434,12 @@ class LocalWebSocketHost {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
                 val text = json.optString("text").trim()
                 if (text.isEmpty()) return
-                handlePlayerChatOrGuess(room, conn.id, text)
+                handlePlayerChatOrGuess(room, conn.playerId, text)
             }
             "start_game" -> {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
                 synchronized(room.lock) {
-                    val sender = room.players.find { it.id == conn.id }
+                    val sender = room.players.find { it.id == conn.playerId }
                     if (sender?.isAdmin == true && room.players.size >= 2) {
                         startMatch(room)
                     } else if (room.players.size < 2) {
@@ -409,7 +478,7 @@ class LocalWebSocketHost {
                 val word = json.optString("word").trim()
                 synchronized(room.lock) {
                     if (room.turnState.phase == GamePhase.CHOOSING_WORD &&
-                        room.turnState.drawerId == conn.id &&
+                        room.turnState.drawerId == conn.playerId &&
                         word.isNotEmpty()
                     ) {
                         beginDrawingPhase(room, word)
@@ -421,12 +490,12 @@ class LocalWebSocketHost {
                 val strokeObj = json.optJSONObject("stroke") ?: return
                 val stroke = WebSocketProtocol.strokeFromJson(strokeObj)
                 synchronized(room.lock) {
-                    if (room.turnState.drawerId == conn.id && room.turnState.phase == GamePhase.DRAWING) {
+                    if (room.turnState.drawerId == conn.playerId && room.turnState.phase == GamePhase.DRAWING) {
                         room.strokes.add(stroke)
                         broadcastToRoom(room, JSONObject().apply {
                             put("type", "stroke_start")
                             put("stroke", WebSocketProtocol.strokeToJson(stroke))
-                        }, excludeId = conn.id)
+                        }, excludePlayerId = conn.playerId)
                     }
                 }
             }
@@ -441,7 +510,7 @@ class LocalWebSocketHost {
                     }
                 }
                 synchronized(room.lock) {
-                    if (room.turnState.drawerId == conn.id && room.turnState.phase == GamePhase.DRAWING) {
+                    if (room.turnState.drawerId == conn.playerId && room.turnState.phase == GamePhase.DRAWING) {
                         val idx = room.strokes.indexOfFirst { it.id == strokeId }
                         if (idx >= 0) {
                             val existing = room.strokes[idx]
@@ -451,7 +520,7 @@ class LocalWebSocketHost {
                             put("type", "stroke_move")
                             put("strokeId", strokeId)
                             put("points", arr)
-                        }, excludeId = conn.id)
+                        }, excludePlayerId = conn.playerId)
                     }
                 }
             }
@@ -459,18 +528,18 @@ class LocalWebSocketHost {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
                 val strokeId = json.optString("strokeId")
                 synchronized(room.lock) {
-                    if (room.turnState.drawerId == conn.id && room.turnState.phase == GamePhase.DRAWING) {
+                    if (room.turnState.drawerId == conn.playerId && room.turnState.phase == GamePhase.DRAWING) {
                         broadcastToRoom(room, JSONObject().apply {
                             put("type", "stroke_end")
                             put("strokeId", strokeId)
-                        }, excludeId = conn.id)
+                        }, excludePlayerId = conn.playerId)
                     }
                 }
             }
             "undo_stroke" -> {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
                 synchronized(room.lock) {
-                    if (room.turnState.drawerId == conn.id && room.strokes.isNotEmpty()) {
+                    if (room.turnState.drawerId == conn.playerId && room.strokes.isNotEmpty()) {
                         val removed = room.strokes.removeAt(room.strokes.lastIndex)
                         broadcastToRoom(room, JSONObject().apply {
                             put("type", "undo_stroke")
@@ -482,42 +551,106 @@ class LocalWebSocketHost {
             "clear_canvas" -> {
                 val room = conn.roomCode?.let { rooms[it] } ?: return
                 synchronized(room.lock) {
-                    if (room.turnState.drawerId == conn.id) {
+                    if (room.turnState.drawerId == conn.playerId) {
                         room.strokes.clear()
                         broadcastCanvasClear(room)
                     }
                 }
             }
             "leave_room" -> {
-                conn.roomCode?.let { leaveRoom(conn, it) }
+                val code = conn.roomCode ?: return
                 conn.roomCode = null
+                leaveRoomImmediate(conn.playerId, code)
             }
         }
     }
 
-    private fun leaveRoom(conn: ClientConnection, roomCode: String) {
+    private fun handleSocketDisconnect(conn: ClientConnection) {
+        val code = conn.roomCode ?: return
+        conn.roomCode = null
+        val room = rooms[code] ?: return
+        synchronized(room.lock) {
+            val idx = room.players.indexOfFirst { it.id == conn.playerId }
+            if (idx < 0) return
+            val player = room.players[idx]
+            room.players[idx] = player.copy(isConnected = false)
+            broadcastRoomSnapshot(room)
+
+            val token = conn.playerToken
+            room.disconnectTimers.remove(token)?.cancel()
+            val graceJob = scope.launch {
+                delay(RECONNECT_GRACE_MS)
+                val currentRoom = rooms[code] ?: return@launch
+                synchronized(currentRoom.lock) {
+                    val stillOffline = currentRoom.players.any { it.id == player.id && !it.isConnected }
+                    if (stillOffline) {
+                        leaveRoomImmediate(player.id, code)
+                    }
+                }
+            }
+            room.disconnectTimers[token] = graceJob
+        }
+    }
+
+    private fun promoteNextAdminAndRenameRoom(room: HostedRoom) {
+        if (room.players.isEmpty()) return
+        val nextAdmin = room.players.firstOrNull { it.isConnected } ?: room.players[0]
+        for (i in room.players.indices) {
+            val p = room.players[i]
+            room.players[i] = p.copy(isAdmin = (p.id == nextAdmin.id))
+        }
+        room.name = "${nextAdmin.nickname}'s Room"
+        val msg = ChatMessage(
+            senderId = "system",
+            senderName = "Scribbles",
+            text = "${nextAdmin.nickname} is now the host!",
+            kind = ChatMessageKind.SYSTEM,
+        )
+        room.chatHistory.add(msg)
+        broadcastChat(room, msg)
+    }
+
+    private fun leaveRoomImmediate(playerId: String, roomCode: String) {
         val room = rooms[roomCode] ?: return
         synchronized(room.lock) {
-            val leftPlayer = room.players.find { it.id == conn.id }
-            room.players.removeAll { it.id == conn.id }
+            val leftPlayer = room.players.find { it.id == playerId } ?: return
+            room.players.removeAll { it.id == playerId }
+
+            val deadTokens = room.playerTokens.filterValues { it == playerId }.keys.toList()
+            deadTokens.forEach { tok ->
+                room.playerTokens.remove(tok)
+                room.disconnectTimers.remove(tok)?.cancel()
+            }
+
             if (room.players.isEmpty()) {
                 room.turnJob?.cancel()
+                room.disconnectTimers.values.forEach { it.cancel() }
                 rooms.remove(roomCode)
             } else {
-                if (leftPlayer?.isAdmin == true && room.players.isNotEmpty()) {
-                    room.players[0] = room.players[0].copy(isAdmin = true)
+                val msg = ChatMessage(
+                    senderId = "system",
+                    senderName = "Scribbles",
+                    text = "${leftPlayer.nickname} left the room.",
+                    kind = ChatMessageKind.SYSTEM,
+                )
+                room.chatHistory.add(msg)
+                broadcastChat(room, msg)
+
+                if (leftPlayer.isAdmin) {
+                    promoteNextAdminAndRenameRoom(room)
                 }
-                if (leftPlayer != null) {
-                    val msg = ChatMessage(
-                        senderId = "system",
-                        senderName = "Scribbles",
-                        text = "${leftPlayer.nickname} left the room.",
-                        kind = ChatMessageKind.SYSTEM,
-                    )
-                    room.chatHistory.add(msg)
-                    broadcastChat(room, msg)
+
+                if (room.turnState.phase != GamePhase.LOBBY && room.turnState.phase != GamePhase.GAME_OVER) {
+                    if (room.players.size < 2) {
+                        finishGame(room)
+                    } else if (room.turnState.drawerId == playerId) {
+                        endCurrentTurn(room, "${leftPlayer.nickname} left")
+                    } else {
+                        broadcastRoomSnapshot(room)
+                    }
+                } else {
+                    broadcastRoomSnapshot(room)
                 }
-                broadcastRoomSnapshot(room)
             }
             broadcastRoomList()
         }
@@ -580,7 +713,7 @@ class LocalWebSocketHost {
             )
         }
 
-        val choices = WordBank.pickChoices(room.usedWords)
+        val choices = WordBank.pickChoices(room.usedWords, count = 4)
         room.turnState = TurnState(
             phase = GamePhase.CHOOSING_WORD,
             currentRound = round,
@@ -834,7 +967,7 @@ class LocalWebSocketHost {
                     put("name", r.name)
                     put("hostName", r.players.firstOrNull { it.isAdmin }?.nickname ?: "Host")
                     put("playerCount", r.players.size)
-                    put("maxPlayers", 8)
+                    put("maxPlayers", RoomConfig.MAX_PLAYERS)
                     put("status", if (r.turnState.phase == GamePhase.LOBBY) "In Lobby" else "In Game")
                     put("wsUrl", getLanWsUrl())
                 })
@@ -847,10 +980,10 @@ class LocalWebSocketHost {
             put("type", "joined_room")
             put("roomCode", room.code)
             put("roomName", room.name)
-            put("yourPlayerId", conn.id)
+            put("yourPlayerId", conn.playerId)
             put("config", WebSocketProtocol.configToJson(room.config))
             put("players", JSONArray().apply { room.players.forEach { put(WebSocketProtocol.playerToJson(it)) } })
-            put("turnState", WebSocketProtocol.turnToJson(room.turnState, conn.id))
+            put("turnState", WebSocketProtocol.turnToJson(room.turnState, conn.playerId))
             put("strokes", JSONArray().apply { room.strokes.forEach { put(WebSocketProtocol.strokeToJson(it)) } })
             put("chatHistory", JSONArray().apply { room.chatHistory.takeLast(80).forEach { put(WebSocketProtocol.chatToJson(it)) } })
         })
@@ -864,7 +997,7 @@ class LocalWebSocketHost {
                 put("roomName", room.name)
                 put("config", WebSocketProtocol.configToJson(room.config))
                 put("players", JSONArray().apply { room.players.forEach { put(WebSocketProtocol.playerToJson(it)) } })
-                put("turnState", WebSocketProtocol.turnToJson(room.turnState, client.id))
+                put("turnState", WebSocketProtocol.turnToJson(room.turnState, client.playerId))
             })
         }
     }
@@ -888,9 +1021,9 @@ class LocalWebSocketHost {
         broadcastToRoom(room, JSONObject().apply { put("type", "clear_canvas") })
     }
 
-    private fun broadcastToRoom(room: HostedRoom, payload: JSONObject, excludeId: String? = null) {
+    private fun broadcastToRoom(room: HostedRoom, payload: JSONObject, excludePlayerId: String? = null) {
         clients.values
-            .filter { it.roomCode == room.code && it.id != excludeId }
+            .filter { it.roomCode == room.code && it.playerId != excludePlayerId }
             .forEach { it.send(payload) }
     }
 
